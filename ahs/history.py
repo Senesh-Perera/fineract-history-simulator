@@ -22,8 +22,9 @@ def generate(seed, length=14):
     return steps
 
 
-def play(fineract, env, kind, steps, include_known=False):
+def play(fineract, env, kind, steps, include_known=False, verify=None):
     """Play a history on a new loan. Returns (Violation or None, index of the failing step or number of steps).
+    An optional verify callback checks the final loan after the last step.
     Each step gets 'result': True accepted, False refused (then 'refusal' has the server's answer), None did not apply."""
     fineract.set_business_date(START.isoformat())
     loan = LoanUnderTest(fineract, env, kind, include_known)
@@ -40,7 +41,7 @@ def play(fineract, env, kind, steps, include_known=False):
             # Reading the loan back after a step was refused by the server (for example HTTP 500 on GET):
             # that is a Fineract failure too, so report it like a rule failure and let it be shrunk.
             return Violation("READ-FAILED-" + step["op"], str(error)[:400]), i
-    return None, len(steps)
+    return (verify(loan) if verify else None), len(steps)
 
 
 def shrink(fineract, env, kind, steps, rule, include_known=False, budget=70):

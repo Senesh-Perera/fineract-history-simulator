@@ -9,6 +9,7 @@ Common options, before or after the command:
 """
 import argparse
 import collections
+from functools import partial
 import json
 import os
 import sys
@@ -135,7 +136,10 @@ def replay(args):
     for name in names:
         ex = examples.EXAMPLES[name]
         steps = [dict(s) for s in ex["steps"]]
-        failure, stop = history.play(fineract, env, ex["kind"], steps, include_known=True)
+        options = {}
+        if "fee_income" in ex:
+            options["verify"] = partial(examples.verify_fee_refund, expected_income=ex["fee_income"])
+        failure, stop = history.play(fineract, env, ex["kind"], steps, include_known=True, **options)
         rule = failure.rule if failure else None
         expected = ex["expect"]
         ok = rule == expected or (expected and rule and rule.startswith(expected))

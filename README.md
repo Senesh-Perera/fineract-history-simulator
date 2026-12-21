@@ -85,6 +85,16 @@ Found by the random search itself (seed 65 in the test run below), then shrunk f
 recalculation, a repayment after re-amortization fails with HTTP 500 ("Loop exceeded 400 iterations"):
 repay 100, re-amortize, repay 700 (example `3614-reamortize-then-repay`).
 
+Seed 28 exposed a fee adjustment after a credit balance refund. On the parent of
+[PR #7299](https://github.com/apache/fineract/pull/7299), two fees of 10 in different installments
+left Fee Receivable at -10 and fee income at 10 after the full refund. The merge passed.
+These regression examples expect a closed loan, no overpayment, zero Fee Receivable and
+fee income equal to the fees charged (20 for two fees, 10 for one).
+
+```sh
+python -m ahs replay fee-refund-two fee-refund-recalc fee-refund-next-day fee-refund-first-only fee-refund-second-only fee-refund-cumulative
+```
+
 Also found while checking these rules for false alarms on healthy loans, not by the random search:
 [FINERACT-3613](https://issues.apache.org/jira/browse/FINERACT-3613). On a cumulative loan with interest
 recalculation, a payoff quote taken for a future date is too low when an installment falls due in between:

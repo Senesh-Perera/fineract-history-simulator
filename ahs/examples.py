@@ -45,3 +45,38 @@ EXAMPLES = {
         "steps": [step("repay", 42), step("repay", 63, 700)],
     },
 }
+
+
+# Seed 28 originally failed CLOSED-RECEIVABLE with fee receivable -10.
+# These are regression checks for the correct state on develop 94ea7ca5c0.
+# The fee operation posts 10. A refund with pick=1 returns the full credit.
+def fee_refund(kind="progressive", days=(30, 61), refund_day=64):
+    return {
+        "ticket": "seed 28",
+        "kind": kind,
+        "expect": None,
+        "fee_income": 10 * len(days),
+        "steps": [step("fee", d, 10) for d in days]
+                 + [step("repay", 64, 700), step("creditBalanceRefund", refund_day, pick=1)],
+    }
+
+
+def verify_fee_refund(loan, expected_income):
+    from .model import Violation
+    from . import rules
+
+    s = loan.snapshot
+    totals = rules.ledger(s, loan.env["gl"])[0]
+    actual = totals["fee_receivable"], -totals["fee_income"]
+    if s.status != "Closed (obligations met)" or s.overpaid or actual != (0, expected_income):
+        return Violation("FEE-REFUND-STATE", f"{s.status}, overpaid {s.overpaid}, receivable/income {actual}")
+
+
+EXAMPLES.update({
+    "fee-refund-two": fee_refund(),
+    "fee-refund-recalc": fee_refund("progressive_recalc"),
+    "fee-refund-next-day": fee_refund(refund_day=65),
+    "fee-refund-first-only": fee_refund(days=(30,)),
+    "fee-refund-second-only": fee_refund(days=(61,)),
+    "fee-refund-cumulative": fee_refund("cumulative"),
+})
