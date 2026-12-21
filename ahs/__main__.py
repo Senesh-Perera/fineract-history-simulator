@@ -1,7 +1,7 @@
 """Command line:
 
   python -m ahs search  [--seconds 600] [--seed 1] [--length 14] [--include-known]
-  python -m ahs shrink  FINDINGS.json
+  python -m ahs shrink  FINDINGS.json [--all]
   python -m ahs replay  [EXAMPLE ...]
 
 Common options, before or after the command:
@@ -27,10 +27,10 @@ def connect(args):
 
 def search(args):
     fineract, env = connect(args)
-    found = collections.OrderedDict()
+    findings = []
     tried = collections.Counter()
     errors = []
-    out = f"findings-{args.seed}.json"
+    out = new_findings_file(args.seed)
     started, seed, histories, errors_in_a_row = time.time(), args.seed, 0, 0
     while time.time() - started < args.seconds:
         kind = KINDS[seed % len(KINDS)]
@@ -50,39 +50,72 @@ def search(args):
         for s in steps[:stop + 1]:
             tried[(s["op"], {True: "done", False: "refused", None: "skipped"}.get(s.get("result")))] += 1
         if failure:
-            found.setdefault((kind, failure.rule), []).append({"seed": seed, "steps": steps, "failure": str(failure)})
-            save(out, found, args.include_known)  # saved as they are found, so a crash later loses nothing
+            findings.append({"kind": kind, "rule": failure.rule, "op": steps[stop]["op"], "seed": seed, "steps": steps,
+                             "failure": str(failure), "include_known": args.include_known})
+            save(out, findings)  # saved as they are found, so a crash later loses nothing
         seed += 1
         histories += 1
     elapsed = max(time.time() - started, 1)
     print(f"{histories} histories, {fineract.calls} API calls, {elapsed:.0f}s = {histories * 3600 / elapsed:.0f} histories/hour")
     print("operations (done/refused):", " ".join(
         f"{op}:{tried[(op, 'done')]}/{tried[(op, 'refused')]}" for op in sorted({o for o, _ in tried})))
-    for (kind, rule), hits in sorted(found.items(), key=lambda x: -len(x[1])):
-        print(f"FAIL {kind} {rule} x{len(hits)} first seed {hits[0]['seed']}: {hits[0]['failure'][:300]}")
+    for (kind, rule, op), hits in sorted(alike(findings).items(), key=lambda x: -len(x[1])):
+        print(f"FAIL {kind} {rule} at {op} x{len(hits)} first seed {hits[0]['seed']}: {hits[0]['failure'][:300]}")
     if errors:
         print(f"{len(errors)} histories could not run (not findings), first: {errors[0]['error'][:200]}")
-    save(out, found, args.include_known)
-    print("saved", out)
+    print(f"saved {len(findings)} failures in {out}")
 
 
-def save(out, found, include_known):
+def new_findings_file(seed):
+    """Create an empty findings file under a name that is not taken, so a rerun never replaces earlier findings."""
+    number = 1
+    while True:
+        out = f"findings-{seed}.json" if number == 1 else f"findings-{seed}-{number}.json"
+        try:
+            with open(out, "x") as f:
+                json.dump([], f)
+            return out
+        except FileExistsError:
+            number += 1
+
+
+def save(out, findings):
     with open(out, "w") as f:
-        json.dump([{"kind": k, "rule": r, **hits[0], "include_known": include_known} for (k, r), hits in found.items()], f, indent=1)
+        json.dump(findings, f, indent=1)
+
+
+def alike(findings):
+    """Group failures of the same rule at the same operation on the same kind of loan. They are often one bug, but not
+    always, so all of them are saved. Files from older versions have no 'op'."""
+    groups = collections.OrderedDict()
+    for item in findings:
+        groups.setdefault((item["kind"], item["rule"], item.get("op")), []).append(item)
+    return groups
 
 
 def shrink(args):
     fineract, env = connect(args)
     with open(args.findings) as f:
         findings = json.load(f)
-    for item in findings:
+    chosen = findings if args.all else [hits[0] for hits in alike(findings).values()]
+    failed = 0
+    for item in chosen:
         started = time.time()
         steps = [{k: v for k, v in s.items() if k not in ("result", "refusal")} for s in item["steps"]]
-        short, replays, failure = history.shrink(fineract, env, item["kind"], steps, item["rule"], item.get("include_known", False))
+        try:
+            short, replays, failure = history.shrink(fineract, env, item["kind"], steps, item["rule"], item.get("include_known", False))
+        except Exception as error:  # network down, server restarting, ...: still try the other findings
+            failed += 1
+            print(f"\n[{item['kind']} {item['rule']}] seed {item['seed']}: NOT SHRUNK, {type(error).__name__}: {str(error)[:200]}")
+            continue
         print(f"\n[{item['kind']} {item['rule']}] seed {item['seed']}: {len(item['steps'])} -> {len(short)} steps, "
               f"{replays} replays, {time.time() - started:.0f}s")
         print("  " + failure[:400])
         print("  " + history.describe(item["kind"], short).replace("\n", "\n  "))
+    if len(chosen) < len(findings):
+        print(f"\nnot shrunk: {len(findings) - len(chosen)} more of the same kinds, use --all to shrink them too")
+    if failed:
+        sys.exit(f"{failed} of {len(chosen)} failures could not be shrunk, run the command again")
 
 
 def not_played(steps):
@@ -139,6 +172,7 @@ def build_parser():
     p.set_defaults(run=search)
     p = sub.add_parser("shrink", parents=[after_command], help="shrink the failures in a findings file")
     p.add_argument("findings")
+    p.add_argument("--all", action="store_true", help="shrink every failure, not only the first of each kind")
     p.set_defaults(run=shrink)
     p = sub.add_parser("replay", parents=[after_command], help="replay the fixed examples and compare with the expected result")
     p.add_argument("examples", nargs="*", help="example names (default: all)")

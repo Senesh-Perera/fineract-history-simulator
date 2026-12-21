@@ -25,7 +25,7 @@ test modules, using `fineract-client-feign`, and print failures as Cucumber scen
 ```
 python -m ahs replay                      # replay the fixed examples below and compare with the expected rule
 python -m ahs search --seconds 600        # random histories for 10 minutes; failures saved to findings-<seed>.json
-python -m ahs shrink findings-1.json      # shrink each failure found
+python -m ahs shrink findings-1.json      # shrink the first failure of each kind (--all: every failure)
 ```
 
 Options for every command: `--url https://localhost:8443`, `--user`, `--password`, `--tenant`.
@@ -34,6 +34,10 @@ failures already found, see `ahs/known.py`).
 
 The first run saves the products it created in `.ahs-env-<host>-<port>-<tenant>.json` and later runs reuse them.
 If the database was reset, they are created again.
+
+`search` saves every failure. Running it again with the same seed writes a new file (`findings-1-2.json`, ...), so
+earlier findings are never replaced. By default `shrink` takes one failure per loan type, rule and operation, because
+those are often the same bug.
 
 `replay` reports an example as OK only if Fineract accepted every step before the expected failure (or every step,
 for a control), so an example whose steps were refused cannot pass by accident.

@@ -175,6 +175,91 @@ class CommandLine(unittest.TestCase):
             self.assertEqual((url, "mifos", 600), (args.url, args.user, args.seconds))
 
 
+class Findings(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(folder.name)
+
+    def run_command(self, words, histories=0, **replaced):
+        """Run a command with functions of history replaced, and a clock that lets `search` play `histories` histories."""
+        clock = mock.Mock(side_effect=[0] * (histories + 1) + [1000] * 100)
+        out = io.StringIO()
+        with mock.patch.object(command_line, "connect", return_value=(mock.Mock(calls=0), {})), \
+                mock.patch.object(command_line, "time", mock.Mock(time=clock)), \
+                mock.patch.multiple(history, **replaced), contextlib.redirect_stdout(out):
+            args = build_parser().parse_args(words)
+            try:
+                args.run(args)
+            except SystemExit as stopped:
+                out.write(str(stopped))
+        return out.getvalue()
+
+    @staticmethod
+    def fails(fineract, env, kind, steps, include_known=False):
+        return Violation("GL-PRINCIPAL", "x"), 0
+
+    @staticmethod
+    def passes(fineract, env, kind, steps, include_known=False):
+        return None, len(steps)
+
+    @staticmethod
+    def load(name):
+        with open(name) as f:
+            return json.load(f)
+
+    def test_every_failure_is_saved(self):
+        self.run_command(["search"], 7, play=self.fails)
+        saved = self.load("findings-1.json")
+        self.assertEqual(list(range(1, 8)), [item["seed"] for item in saved])
+        self.assertEqual([history.generate(seed)[0]["op"] for seed in range(1, 8)], [item["op"] for item in saved])
+
+    def test_a_rerun_keeps_the_earlier_findings(self):
+        self.run_command(["search"], 2, play=self.fails)
+        for file, count in (("findings-1-2.json", 0), ("findings-1-3.json", 0)):
+            self.assertIn(file, self.run_command(["search"], 2, play=self.passes))
+            self.assertEqual(count, len(self.load(file)))
+        self.assertEqual(2, len(self.load("findings-1.json")))
+
+    def write(self, *findings):
+        with open("some.json", "w") as f:
+            json.dump([dict({"kind": "progressive", "rule": "GL-PRINCIPAL", "seed": seed, "steps": [step("repay")], "failure": "x"}, **more)
+                       for seed, more in findings], f)
+
+    def shrunk(self, *options, broken=()):
+        """How many failures were given to the shrinker, and the output. `broken`: which of them lose the connection."""
+        calls = []
+
+        def shrink(fineract, env, kind, steps, rule, include_known=False):
+            calls.append(rule)
+            if len(calls) in broken:
+                raise ConnectionRefusedError("server is down")
+            return steps, 1, "still fails"
+        output = self.run_command(["shrink", "some.json", *options], shrink=shrink)
+        return len(calls), output
+
+    def test_shrinks_one_failure_per_operation_unless_asked_for_all(self):
+        self.write((1, {"op": "writeoff"}), (2, {"op": "disburse"}), (3, {"op": "writeoff"}))
+        count, output = self.shrunk()
+        self.assertEqual(2, count)
+        self.assertIn("seed 1:", output)
+        self.assertIn("seed 2:", output)
+        self.assertIn("not shrunk: 1 more", output)
+        self.assertEqual(3, self.shrunk("--all")[0])
+
+    def test_shrinks_files_from_older_versions(self):
+        self.write((1, {}))
+        self.assertEqual(1, self.shrunk()[0])
+
+    def test_one_failed_shrink_does_not_stop_the_others(self):
+        self.write((1, {"op": "writeoff"}), (2, {"op": "disburse"}))
+        _, output = self.shrunk(broken=(1,))
+        self.assertIn("seed 1: NOT SHRUNK, ConnectionRefusedError", output)
+        self.assertIn("seed 2: 1 -> 1 steps", output)
+        self.assertIn("1 of 2 failures could not be shrunk", output)
+
+
 class Replay(unittest.TestCase):
     def replay(self, name, play):
         """Exit code and output of `replay` for one example, with `play` instead of a server."""
