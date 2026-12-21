@@ -35,6 +35,9 @@ failures already found, see `ahs/known.py`).
 The first run saves the products it created in `.ahs-env-<host>-<port>-<tenant>.json` and later runs reuse them.
 If the database was reset, they are created again.
 
+`replay` reports an example as OK only if Fineract accepted every step before the expected failure (or every step,
+for a control), so an example whose steps were refused cannot pass by accident.
+
 The same seed always produces the same history, so any failure can be replayed. Shrinking keeps a shorter
 history only if the same rule fails at the same kind of step, so it cannot swap one bug for another.
 

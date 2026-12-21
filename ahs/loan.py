@@ -144,6 +144,7 @@ class LoanUnderTest:
             after = self.read()
             if after.balances() != before.balances() or len(after.transactions) != len(before.transactions):
                 raise Violation("REFUSED-CHANGED-" + op, f"{before.balances()} -> {after.balances()}: {text[:200]}")
+            step["refusal"] = f"HTTP {status} {text[:300]}"
             return False
 
         after = self.snapshot = self.read()

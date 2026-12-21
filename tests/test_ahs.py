@@ -1,12 +1,15 @@
 """Tests that need no Fineract server: python -m unittest"""
+import contextlib
 import datetime
+import io
 import json
 import os
 import tempfile
 import unittest
 from unittest import mock
 
-from ahs import environment, history, known, rules
+from ahs import __main__ as command_line
+from ahs import environment, history, known, loan, rules
 from ahs.__main__ import build_parser
 from ahs.examples import step
 from ahs.model import Snapshot, Violation
@@ -170,6 +173,57 @@ class CommandLine(unittest.TestCase):
         for words in (["--url", url, "search"], ["search", "--url", url]):
             args = build_parser().parse_args(words)
             self.assertEqual((url, "mifos", 600), (args.url, args.user, args.seconds))
+
+
+class Replay(unittest.TestCase):
+    def replay(self, name, play):
+        """Exit code and output of `replay` for one example, with `play` instead of a server."""
+        out = io.StringIO()
+        with mock.patch.object(command_line, "connect", return_value=(None, None)), \
+                mock.patch.object(history, "play", play), contextlib.redirect_stdout(out), \
+                self.assertRaises(SystemExit) as stopped:
+            command_line.replay(build_parser().parse_args(["replay", name]))
+        return stopped.exception.code, out.getvalue()
+
+    @staticmethod
+    def play(results, failure=None):
+        """Every step gets the next of `results`; the failing step has none, as in history.play."""
+        def played(fineract, env, kind, steps, include_known=False):
+            for s, result in zip(steps, results):
+                s["result"] = result
+                if result is False:
+                    s["refusal"] = "HTTP 403 not allowed"
+            return failure, len(results)
+        return played
+
+    def test_control_passes_when_every_step_was_accepted(self):
+        self.assertEqual(0, self.replay("3595-control-progressive", self.play([True, True]))[0])
+
+    def test_control_does_not_pass_when_a_step_was_refused(self):
+        code, output = self.replay("3595-control-progressive", self.play([True, False]))
+        self.assertEqual(1, code)
+        self.assertIn("step 2 (writeoff) was refused: HTTP 403 not allowed", output)
+
+    def test_control_does_not_pass_when_a_step_did_not_apply(self):
+        code, output = self.replay("3595-control-progressive", self.play([None, True]))
+        self.assertEqual(1, code)
+        self.assertIn("step 1 (repay) did not apply", output)
+
+    def test_expected_failure_needs_the_steps_before_it(self):
+        failure = Violation("GL-PRINCIPAL", "-143.00 vs 0.00")
+        self.assertEqual(0, self.replay("3595-writeoff-after-payment", self.play([True], failure))[0])
+        self.assertEqual(1, self.replay("3595-writeoff-after-payment", self.play([False], failure))[0])
+
+    def test_a_refused_step_keeps_the_answer_of_the_server(self):
+        snapshot = Snapshot(*healthy_loan())
+        under_test = loan.LoanUnderTest.__new__(loan.LoanUnderTest)
+        under_test.fineract = mock.Mock(request=mock.Mock(return_value=(403, {"error": "not allowed"})))
+        under_test.kind, under_test.include_known, under_test.id = "progressive", True, 1
+        under_test.previous, under_test.snapshot = None, snapshot
+        under_test.read = lambda: snapshot
+        refused = step("repay")
+        self.assertIs(False, under_test.step(refused, datetime.date(2026, 4, 1)))
+        self.assertEqual('HTTP 403 {"error": "not allowed"}', refused["refusal"])
 
 
 class FakeServer:

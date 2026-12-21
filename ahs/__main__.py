@@ -77,12 +77,22 @@ def shrink(args):
         findings = json.load(f)
     for item in findings:
         started = time.time()
-        steps = [{k: v for k, v in s.items() if k != "result"} for s in item["steps"]]
+        steps = [{k: v for k, v in s.items() if k not in ("result", "refusal")} for s in item["steps"]]
         short, replays, failure = history.shrink(fineract, env, item["kind"], steps, item["rule"], item.get("include_known", False))
         print(f"\n[{item['kind']} {item['rule']}] seed {item['seed']}: {len(item['steps'])} -> {len(short)} steps, "
               f"{replays} replays, {time.time() - started:.0f}s")
         print("  " + failure[:400])
         print("  " + history.describe(item["kind"], short).replace("\n", "\n  "))
+
+
+def not_played(steps):
+    """The first step Fineract did not accept, as text, or None. An example is only meaningful if all of its steps
+    were really played: a loan on which nothing happened passes every rule."""
+    for number, step in enumerate(steps, 1):
+        if step.get("result") is not True:
+            return f"step {number} ({step['op']}) " + (
+                f"was refused: {step.get('refusal')}" if step.get("result") is False else "did not apply")
+    return None
 
 
 def replay(args):
@@ -91,12 +101,16 @@ def replay(args):
     failures = 0
     for name in names:
         ex = examples.EXAMPLES[name]
-        failure, _ = history.play(fineract, env, ex["kind"], [dict(s) for s in ex["steps"]], include_known=True)
+        steps = [dict(s) for s in ex["steps"]]
+        failure, stop = history.play(fineract, env, ex["kind"], steps, include_known=True)
         rule = failure.rule if failure else None
         expected = ex["expect"]
         ok = rule == expected or (expected and rule and rule.startswith(expected))
+        problem = not_played(steps[:stop])   # the steps before the failing one, or all of them
+        ok = ok and not problem
         failures += not ok
-        print(f"{'OK  ' if ok else 'DIFF'} {name} ({ex['ticket']}): expected {expected or 'no failure'}, got {failure or 'no failure'}")
+        print(f"{'OK  ' if ok else 'DIFF'} {name} ({ex['ticket']}): expected {expected or 'no failure'}, got {failure or 'no failure'}"
+              + (f", but {problem}" if problem else ""))
     sys.exit(1 if failures else 0)
 
 

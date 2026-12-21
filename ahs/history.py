@@ -24,7 +24,7 @@ def generate(seed, length=14):
 
 def play(fineract, env, kind, steps, include_known=False):
     """Play a history on a new loan. Returns (Violation or None, index of the failing step or number of steps).
-    Each step gets 'result': True accepted, False refused, None did not apply."""
+    Each step gets 'result': True accepted, False refused (then 'refusal' has the server's answer), None did not apply."""
     fineract.set_business_date(START.isoformat())
     loan = LoanUnderTest(fineract, env, kind, include_known)
     current = 0
