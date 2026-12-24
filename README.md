@@ -100,6 +100,36 @@ Also found while checking these rules for false alarms on healthy loans, not by 
 recalculation, a payoff quote taken for a future date is too low when an installment falls due in between:
 paying it leaves the loan open with 12.43 owing.
 
+## FINERACT-3006 refund checks
+
+Run these against a disposable test tenant. The commands change its business date and create
+clients and loans. Run one command at a time.
+
+```sh
+python -m ahs replay 3006-partial-remaining 3006-full
+python -m ahs investigate-3006
+```
+
+The two examples follow the [dev list discussion](https://lists.apache.org/thread/jg72wlkj2ftkkk1nmm0143lgyrw4phyp)
+and [PR #7502](https://github.com/apache/fineract/pull/7502). On a progressive periodic accrual loan,
+disburse 600, charge 13 and 7 in different installments, then repay 700. The examples verify the
+schedule and paid fees before refunding. One refunds 10 then the balance, the other refunds all at
+once. After each accepted refund the examples require zero Fee Receivable, fee income 20 and no
+active accrual adjustment. The first partial refund must leave the loan Overpaid with the previous
+credit less 10. Returning all remaining credit must close it with zero credit.
+
+The investigation runs eight fresh loans covering both fee orders, same or different installments,
+and both refund sequences. It leaves the examples unchanged. PASS shows each refund checkpoint.
+FAIL shows the first failing refund step (numbered from 1), actual balances and expected state.
+INVALID means the setup did not match or a step was refused or skipped. ERROR indicates a setup,
+server or read error. Each case stops at its first problem. Any non-pass gives a nonzero exit.
+
+For other histories, an accepted credit balance refund leaving a loan overpaid checks for a
+nonzero Fee Receivable under periodic accrual when the fees were fully paid before and after
+the refund. This excludes charged-off loans. The existing closed-loan check still applies.
+A fee step can set `fee_amount` explicitly. Without it the charge remains 10 regardless of
+the generic `amount` field, preserving saved histories and generated seeds.
+
 ## A test run
 
 On apache/fineract develop at `dfc69ed7b7`, a laptop and a local PostgreSQL:

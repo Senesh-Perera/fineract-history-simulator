@@ -80,3 +80,20 @@ EXAMPLES.update({
     "fee-refund-second-only": fee_refund(days=(61,)),
     "fee-refund-cumulative": fee_refund("cumulative"),
 })
+
+
+def refund_3006(fees=(13, 7), same=False, partial=True):
+    steps = [dict(step("fee", day, amount), fee_amount=amount)
+             for day, amount in zip((30, 30 if same else 61), fees)]
+    steps.append(step("repay", 64, 700))
+    if partial:
+        steps.append(step("creditBalanceRefund", 64, 10))
+    steps.append(step("creditBalanceRefund", 64, pick=1))
+    return {"ticket": "FINERACT-3006", "kind": "progressive", "expect": None,
+            "installments": [sum(fees)] if same else list(fees), "steps": steps}
+
+
+EXAMPLES.update({
+    "3006-partial-remaining": refund_3006(),
+    "3006-full": refund_3006(partial=False),
+})

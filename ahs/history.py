@@ -94,5 +94,6 @@ def describe(kind, steps):
     for s in steps:
         when = (START + datetime.timedelta(s["day"])).isoformat()
         back = f", back-dated {s['back']} days" if s["back"] else ""
-        lines.append(f"When on {when}: {s['op']} amount {s['amount']}{back} (pick {s['pick']})")
+        amount = s.get("fee_amount", 10) if s["op"] == "fee" else s["amount"]
+        lines.append(f"When on {when}: {s['op']} amount {amount}{back} (pick {s['pick']})")
     return "\n".join(lines)

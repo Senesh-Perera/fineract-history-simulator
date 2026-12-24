@@ -89,3 +89,12 @@ def check(snapshot, gl, kind):
         left = {a: str(by_account[a]) for a in ("interest_receivable", "fee_receivable", "penalty_receivable") if by_account[a]}
         if left:
             raise Violation("CLOSED-RECEIVABLE", f"closed loan left {left}")
+
+
+def fees_paid(snapshot):
+    """Require evidence of actual payment, excluding waivers and write-offs."""
+    fees = [c for c in snapshot.charges if not c.get("penalty")]
+    return (not snapshot.charged_off and bool(fees)
+            and money(snapshot.summary.get("feeChargesOutstanding")) == 0
+            and all(money(c.get("amountPaid")) == money(c.get("amount")) > 0
+                    and not money(c.get("amountOutstanding")) for c in fees))

@@ -15,7 +15,7 @@ import os
 import sys
 import time
 
-from . import environment, examples, history
+from . import environment, examples, history, refunds
 from .client import Fineract
 from .environment import KINDS
 
@@ -135,6 +135,11 @@ def replay(args):
     failures = 0
     for name in names:
         ex = examples.EXAMPLES[name]
+        if ex["ticket"] == "FINERACT-3006":
+            outcome, detail = refunds.run(fineract, env, ex)
+            print(f"{outcome} {name} {detail}")
+            failures += outcome != "PASS"
+            continue
         steps = [dict(s) for s in ex["steps"]]
         options = {}
         if "fee_income" in ex:
@@ -149,6 +154,19 @@ def replay(args):
         print(f"{'OK  ' if ok else 'DIFF'} {name} ({ex['ticket']}): expected {expected or 'no failure'}, got {failure or 'no failure'}"
               + (f", but {problem}" if problem else ""))
     sys.exit(1 if failures else 0)
+
+
+def investigate(args):
+    try:
+        fineract, env = connect(args)
+    except (RuntimeError, OSError, KeyError, ValueError) as error:
+        sys.exit(f"ERROR setup {error}")
+    failed = False
+    for label, example in refunds.variants():
+        outcome, detail = refunds.run(fineract, env, example)
+        print(f"{outcome} {label} {detail}", flush=True)
+        failed |= outcome != "PASS"
+    sys.exit(int(failed))
 
 
 COMMON_OPTIONS = {
@@ -181,6 +199,8 @@ def build_parser():
     p = sub.add_parser("replay", parents=[after_command], help="replay the fixed examples and compare with the expected result")
     p.add_argument("examples", nargs="*", help="example names (default: all)")
     p.set_defaults(run=replay)
+    p = sub.add_parser("investigate-3006", parents=[after_command], help="compare eight fee refund histories")
+    p.set_defaults(run=investigate)
     return parser
 
 

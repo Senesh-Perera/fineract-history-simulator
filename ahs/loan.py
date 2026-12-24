@@ -80,7 +80,7 @@ class LoanUnderTest:
             due = today + datetime.timedelta(step["pick"] * 9)
             status, body = f.request("POST", f"{loan}/charges", dict(
                 LOCALE, chargeId=self.env["fee_charge" if op == "fee" else "penalty_charge"],
-                amount=10 if op == "fee" else 7, dueDate=due.isoformat()))
+                amount=step.get("fee_amount", 10) if op == "fee" else 7, dueDate=due.isoformat()))
         elif op == "waive_interest":
             status, body = f.request("POST", f"{tx}?command=waiveinterest",
                                      dict(amount, transactionDate=today.isoformat(), transactionAmount=round(step["amount"] / 50, 2)))
@@ -160,6 +160,12 @@ class LoanUnderTest:
                                 f"gained {dict(after.money_transactions() - before.money_transactions())}")
 
         self.check(after)
+        if op == "creditBalanceRefund" and after.status == "Overpaid" and after.overpaid > 0:
+            product = self.env["products"][self.kind]["request"]
+            if product.get("accountingRule") == 3 and rules.fees_paid(before) and rules.fees_paid(after):
+                balance = rules.ledger(after, self.env["gl"])[0]["fee_receivable"]
+                if balance:
+                    raise Violation("OVERPAID-FEE-RECEIVABLE", f"overpaid {after.overpaid}, fee receivable {balance}")
 
         # Close of business never removes transactions.
         if op == "cob" and before.money_transactions() - after.money_transactions():
