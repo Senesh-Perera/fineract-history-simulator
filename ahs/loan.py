@@ -193,7 +193,8 @@ class LoanUnderTest:
                 balance = totals["fee_receivable"]
                 if balance:
                     raise Violation("OVERPAID-FEE-RECEIVABLE",
-                                    f"overpaid {after.overpaid}, fee receivable {balance}", ["fee_receivable"])
+                                    f"overpaid {after.overpaid}, fee receivable {balance}", ["fee_receivable"],
+                                    deltas={"fee_receivable": balance})
 
         # Close of business never removes transactions.
         if op == "cob" and before.money_transactions() - after.money_transactions():

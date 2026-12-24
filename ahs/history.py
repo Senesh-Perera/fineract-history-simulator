@@ -84,12 +84,23 @@ def fields(error):
 
 
 def signature(error, op):
-    return error.rule, op, fields(error)
+    return error.rule, op, fields(error), tuple(sorted(error.directions.items()))
 
 
 def saved_signature(item):
     error = Violation(item["rule"], item.get("failure", ""), item.get("fields", ()))
+    error.directions = item.get("directions", {})
+    if "directions" not in item and item.get("steps") and fields(error) == ("fee_receivable",):
+        # Earlier v2 refund findings already stored the actual balance.
+        balance = item["steps"][-1].get("observed", {}).get("fee_receivable")
+        if balance is not None and item["rule"] in ("OVERPAID-FEE-RECEIVABLE", "CLOSED-RECEIVABLE"):
+            error = Violation(error.rule, error.detail, fields(error), deltas={"fee_receivable": balance})
     return signature(error, item.get("op"))
+
+
+def matches_saved(actual, expected):
+    # Legacy findings may lack direction. Use this fallback only on initial replay.
+    return actual[:3] == expected[:3] and (not expected[3] or actual[3] == expected[3])
 
 
 def shrink(fineract, env, kind, steps, rule, include_known=False, budget=70, expected=None):
@@ -102,7 +113,7 @@ def shrink(fineract, env, kind, steps, rule, include_known=False, budget=70, exp
     if not v or v.rule != rule:
         return steps, replays, "NOT REPRODUCED"
     target = signature(v, steps[i]["op"])
-    if expected and target != expected:
+    if expected and not matches_saved(target, expected):
         return steps, replays, "NOT REPRODUCED"
 
     def still_fails(candidate):
@@ -115,7 +126,7 @@ def shrink(fineract, env, kind, steps, rule, include_known=False, budget=70, exp
         candidate = [dict(s) for s in candidate]
         replays += 1
         v, j = play(fineract, env, kind, candidate, include_known)
-        return (v is not None and signature(v, candidate[j]["op"]) == target
+        return (v is not None and j == len(candidate) - 1 and signature(v, candidate[j]["op"]) == target
                 and all(s.get("result") is True for s in candidate[:j]))
     # Keep only steps up to the failure that actually did something.
     steps = [s for s in steps[:i + 1] if s.get("result") or s is steps[i]]
@@ -142,7 +153,7 @@ def shrink(fineract, env, kind, steps, rule, include_known=False, budget=70, exp
             steps, changed = same_day, True
 
     v, j = play(fineract, env, kind, steps, include_known)
-    if not v or signature(v, steps[j]["op"]) != target or any(s.get("result") is not True for s in steps[:j]):
+    if not v or j != len(steps) - 1 or signature(v, steps[j]["op"]) != target or any(s.get("result") is not True for s in steps[:j]):
         return steps, replays, "NOT REPRODUCED"
     steps = steps[:j + 1]
     return steps, replays, str(v)

@@ -76,6 +76,7 @@ def search(args):
             findings.append({"kind": kind, "rule": failure.rule, "op": steps[stop]["op"], "seed": seed,
                              "generator": args.generator, "steps": steps[:stop + 1],
                              "fields": list(history.fields(failure)),
+                             "directions": failure.directions,
                              "failure": str(failure), "include_known": args.include_known})
             save(out, findings)  # saved as they are found, so a crash later loses nothing
         seed += 1
@@ -90,7 +91,7 @@ def search(args):
         for op in sorted({o for o, _ in tried})))
     print(f"accepted credit refunds: {tried['creditBalanceRefund', 'partial']} partial, "
           f"{tried['creditBalanceRefund', 'full']} full")
-    for (kind, rule, op, fields), hits in sorted(alike(findings).items(), key=lambda x: -len(x[1])):
+    for (kind, rule, op, fields, directions), hits in sorted(alike(findings).items(), key=lambda x: -len(x[1])):
         print(f"FAIL {kind} {rule} at {op} x{len(hits)} first seed {hits[0]['seed']}: {hits[0]['failure'][:300]}")
     if errors:
         print(f"{len(errors)} histories could not run (not findings), first: {errors[0]['error'][:200]}")

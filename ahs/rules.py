@@ -28,14 +28,18 @@ def check(snapshot, gl, kind):
     # Debits equal credits for every transaction.
     unbalanced = {t: str(v) for t, v in by_transaction.items() if v}
     if unbalanced:
-        raise Violation("JE-BALANCED", str(unbalanced))
+        # Transaction IDs change on every replay. Match the number and signs of
+        # the differences independently of those IDs.
+        residuals = sorted(v for v in by_transaction.values() if v)
+        raise Violation("JE-BALANCED", str(unbalanced),
+                        deltas={f"debit_minus_credit_{i}": v for i, v in enumerate(residuals)})
 
     # A reversed transaction's journal entries net to zero on each account.
     for t in snapshot.transactions:
         if t.get("manuallyReversed"):
             left = {a: str(v) for a, v in by_transaction_account.get(f"L{t['id']}", {}).items() if v}
             if left:
-                raise Violation("REVERSED-JE", f"{t['type']['value']} {t['amount']} left {left}", left)
+                raise Violation("REVERSED-JE", f"{t['type']['value']} {t['amount']} left {left}", left, deltas=left)
 
     # Repayment schedule and loan summary agree. Interest on products that recalculate it is a known exception.
     for field in ("principalOutstanding", "interestOutstanding", "feeChargesOutstanding", "penaltyChargesOutstanding"):
@@ -44,13 +48,15 @@ def check(snapshot, gl, kind):
         in_schedule = sum((money(p.get(field)) for p in snapshot.periods), Decimal(0))
         if snapshot.periods and in_schedule != money(summary.get(field)):
             raise Violation("SCHEDULE-" + field, f"schedule {in_schedule} vs summary {money(summary.get(field))} "
-                                                 f"status {snapshot.status} charged-off {snapshot.charged_off}")
+                                                 f"status {snapshot.status} charged-off {snapshot.charged_off}",
+                            deltas={field: in_schedule - money(summary.get(field))})
 
     # Charges and loan summary agree (written-off loans excepted).
     for penalty, field in ((False, "feeChargesOutstanding"), (True, "penaltyChargesOutstanding")):
         on_charges = sum((money(c.get("amountOutstanding")) for c in snapshot.charges if bool(c.get("penalty")) == penalty), Decimal(0))
         if on_charges != money(summary.get(field)) and "written" not in snapshot.status:
-            raise Violation("CHARGES-" + field, f"charges {on_charges} vs summary {money(summary.get(field))} status {snapshot.status}")
+            raise Violation("CHARGES-" + field, f"charges {on_charges} vs summary {money(summary.get(field))} status {snapshot.status}",
+                            deltas={field: on_charges - money(summary.get(field))})
 
     # A loan cannot both owe money and be overpaid.
     if snapshot.overpaid > 0 and money(summary.get("totalOutstanding")) > 0:
@@ -62,15 +68,18 @@ def check(snapshot, gl, kind):
             parts = sum((money(t.get(k)) for k in ("principalPortion", "interestPortion", "feeChargesPortion",
                                                    "penaltyChargesPortion", "overpaymentPortion", "unrecognizedIncomePortion")), Decimal(0))
             if parts != money(t["amount"]):
-                raise Violation("TX-PARTS", f"{t['type']['value']} {t['amount']} has portions adding to {parts}")
+                raise Violation("TX-PARTS", f"{t['type']['value']} {t['amount']} has portions adding to {parts}",
+                                deltas={"parts": parts - money(t["amount"])})
 
     # Outstanding principal matches the loan portfolio account (charged-off loans excepted).
     if not snapshot.charged_off and by_account["loan_portfolio"] != money(summary.get("principalOutstanding")):
-        raise Violation("GL-PRINCIPAL", f"GL {by_account['loan_portfolio']} vs loan {summary.get('principalOutstanding')} status {snapshot.status}")
+        raise Violation("GL-PRINCIPAL", f"GL {by_account['loan_portfolio']} vs loan {summary.get('principalOutstanding')} status {snapshot.status}",
+                        deltas={"loan_portfolio": by_account["loan_portfolio"] - money(summary.get("principalOutstanding"))})
 
     # The overpaid amount matches the overpayment liability account.
     if -by_account["overpayment"] != snapshot.overpaid:
-        raise Violation("GL-OVERPAID", f"GL {-by_account['overpayment']} vs loan {snapshot.overpaid} status {snapshot.status}")
+        raise Violation("GL-OVERPAID", f"GL {-by_account['overpayment']} vs loan {snapshot.overpaid} status {snapshot.status}",
+                        deltas={"overpayment": -by_account["overpayment"] - snapshot.overpaid})
 
     # Cash in the ledger matches the money that actually moved.
     def direction(t):
@@ -81,14 +90,15 @@ def check(snapshot, gl, kind):
         return 0
     moved = sum((money(t["amount"]) * direction(t) for t in snapshot.active()), Decimal(0))
     if by_account["cash"] != moved:
-        raise Violation("GL-CASH", f"GL {by_account['cash']} vs transactions {moved}")
+        raise Violation("GL-CASH", f"GL {by_account['cash']} vs transactions {moved}",
+                        deltas={"cash": by_account["cash"] - moved})
 
     # A loan that was fully paid leaves nothing in the receivable accounts. Written-off and charged-off loans are
     # left out until their exceptions are agreed.
     if snapshot.status == "Closed (obligations met)" and not snapshot.charged_off:
         left = {a: str(by_account[a]) for a in ("interest_receivable", "fee_receivable", "penalty_receivable") if by_account[a]}
         if left:
-            raise Violation("CLOSED-RECEIVABLE", f"closed loan left {left}", left)
+            raise Violation("CLOSED-RECEIVABLE", f"closed loan left {left}", left, deltas=left)
 
 
 def fees_paid(snapshot):

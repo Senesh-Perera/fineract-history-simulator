@@ -5,11 +5,11 @@ Apache Fineract is a trademark of the Apache Software Foundation.
 
 A small prototype for the GSoC 2027 idea
 "[Random account histories to find money bugs](https://lists.apache.org/thread/o2sppwmkgpmlk9hf3gym5gykfq9bhlv6)"
-([write-up](https://gist.github.com/ImalkaPerera/1eb17d1f1e967a5ec4cfe428e9d2a568)).
+([write-up](https://gist.github.com/Senesh-Perera/1eb17d1f1e967a5ec4cfe428e9d2a568)).
 
 It plays random loan histories (disburse, repay, undo, refunds, chargebacks, write-off, charge-off, re-age, COB, ...)
-against a Fineract test server through the REST API, checks money rules after every step, and shrinks any failure
-to the few steps that cause it.
+against a Fineract test server through the REST API, checks money rules after each accepted step, and tries
+to shorten a failure while keeping the same symptom.
 
 This is a Python prototype to test the idea quickly. The GSoC project would rebuild it in Java inside Fineract's
 test modules, using `fineract-client-feign`, and print failures as Cucumber scenarios using the existing E2E steps.
@@ -79,14 +79,21 @@ or resolved refunds still uses its original `pick` and cap. The offline probe co
 `investigate` selects a zero-based finding index. It replays that finding on a new loan first.
 Only a SAME result starts variants. Each gets another fresh loan, with one change such as a
 one-cent amount shift, fee swap, due-date change or removal. The limit is 0 to 20 variants.
-SAME requires matching rule, triggering operation and financial fields. DIFFERENT means
-another failure, PASS means no violation, INVALID flags changed acceptance, and ERROR covers
+SAME requires the same rule, financial fields and final triggering operation. Where the rule
+records a difference, its sign must also match. DIFFERENT means another failure.
+PASS means no violation, INVALID flags changed acceptance, and ERROR covers
 setup, server and read failures. Recorded no-ops are reported separately. A legacy record
 without an operation cannot establish SAME. Matching the signature does not prove a common cause.
 
 Shrinking rechecks the signature on the final replay. Older files without a triggering operation
 use the first replay to establish it. Concrete refund amounts stay fixed when earlier steps are
 removed. The operation and field checks may prevent further reduction.
+
+The `directions` map records the sign of each supported difference. Examples include
+schedule minus summary, ledger minus loan, and the residual balance on each receivable.
+For older JSON the simulator uses a recorded fee balance when available, otherwise
+it establishes the direction during the first replay. A sign match does not guarantee
+the same root cause. Server errors have no financial direction.
 
 ## Rules
 

@@ -45,7 +45,8 @@ def run(fineract, env, item, limit):
     """Replay first. Freeze resolved amounts before creating independent variants."""
     target = history.saved_signature(item)
 
-    def replay(source):
+    def replay(source, *, original=False):
+        nonlocal target
         steps = [dict(s) for s in source]
         try:
             failure, stop = history.play(fineract, env, item["kind"], steps, item.get("include_known", False))
@@ -75,7 +76,13 @@ def run(fineract, env, item, limit):
         if not failure:
             return "PASS", detail, played
         actual = history.signature(failure, last["op"])
-        return ("SAME" if actual == target else "DIFFERENT"), detail, played
+        # A shorter candidate must still reach its final operation. An earlier
+        # failure of the same kind is not proof that the original trigger survived.
+        if len(played) != len(source) or not (history.matches_saved(actual, target) if original else actual == target):
+            return "DIFFERENT", detail, played
+        if original:
+            target = actual  # Pin direction on first reproduction of a legacy finding.
+        return "SAME", detail, played
 
     source = item["steps"]
     if not source:
@@ -88,7 +95,7 @@ def run(fineract, env, item, limit):
             if "result" not in s:
                 source = source[:i+1]
                 break
-    outcome, detail, original = replay(source)
+    outcome, detail, original = replay(source, original=True)
     yield "original", outcome, detail
     if outcome == "SAME":
         for label, candidate in islice(variants(original), limit):

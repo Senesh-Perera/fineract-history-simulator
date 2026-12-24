@@ -7,11 +7,13 @@ from decimal import Decimal
 class Violation(Exception):
     """A money rule failed. `rule` is a stable name used to group failures and to keep shrinking honest."""
 
-    def __init__(self, rule, detail, fields=()):
+    def __init__(self, rule, detail, fields=(), *, deltas=None):
         super().__init__(f"{rule}: {detail}")
         self.rule = rule
         self.detail = detail
         self.fields = tuple(sorted(fields))
+        # Magnitudes may shrink. The sign of each financial difference must survive.
+        self.directions = {key: 1 if money(v) > 0 else -1 for key, v in (deltas or {}).items() if money(v)}
 
 
 def money(value):
