@@ -36,7 +36,7 @@ The first run saves the products it created in `.ahs-env-<host>-<port>-<tenant>.
 If the database was reset, they are created again.
 
 `search` saves every failure. Running it again with the same seed writes a new file (`findings-1-2.json`, ...), so
-earlier findings are never replaced. By default `shrink` takes one failure per loan type, rule and operation, because
+earlier findings are never replaced. By default `shrink` groups by loan type, rule, operation and affected fields because
 those are often the same bug.
 
 `replay` reports an example as OK only if Fineract accepted every step before the expected failure (or every step,
@@ -47,6 +47,8 @@ for a control), so an example whose steps were refused cannot pass by accident.
 ```sh
 python -m ahs search --generator v2 --seed 100 --length 14 --count 20 --seconds 600
 python -m ahs search --generator legacy --seed 100 --length 14 --count 20
+python -m ahs investigate findings-100.json --index 0 --limit 0
+python -m ahs investigate findings-100.json --index 0 --limit 8
 python -m tests.coverage_probe
 ```
 
@@ -64,6 +66,18 @@ skips. With one cent every choice returns one cent. A recorded `refund_amount` t
 on replay. A smaller available credit cannot silently reduce that amount. Old JSON without modes
 or resolved refunds still uses its original `pick` and cap. The offline probe compares seeds
 1 through 10,000 with 14 steps and independently assigns 49.70 to each refund.
+
+`investigate` selects a zero-based finding index. It replays that finding on a new loan first.
+Only a SAME result starts variants. Each gets another fresh loan, with one change such as a
+one-cent amount shift, fee swap, due-date change or removal. The limit is 0 to 20 variants.
+SAME requires matching rule, triggering operation and financial fields. DIFFERENT means
+another failure, PASS means no violation, INVALID flags changed acceptance, and ERROR covers
+setup, server and read failures. Recorded no-ops are reported separately. A legacy record
+without an operation cannot establish SAME. Matching the signature does not prove a common cause.
+
+Shrinking rechecks the signature on the final replay. Older files without a triggering operation
+use the first replay to establish it. Concrete refund amounts stay fixed when earlier steps are
+removed. The operation and field checks may prevent further reduction.
 
 ## Rules
 

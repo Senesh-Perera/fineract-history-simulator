@@ -231,7 +231,7 @@ class Findings(unittest.TestCase):
         """How many failures were given to the shrinker, and the output. `broken`: which of them lose the connection."""
         calls = []
 
-        def shrink(fineract, env, kind, steps, rule, include_known=False):
+        def shrink(fineract, env, kind, steps, rule, include_known=False, expected=None):
             calls.append(rule)
             if len(calls) in broken:
                 raise ConnectionRefusedError("server is down")

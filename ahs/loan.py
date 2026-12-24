@@ -161,7 +161,9 @@ class LoanUnderTest:
             # A refused step changes nothing.
             after = self.read()
             if after.balances() != before.balances() or len(after.transactions) != len(before.transactions):
-                raise Violation("REFUSED-CHANGED-" + op, f"{before.balances()} -> {after.balances()}: {text[:200]}")
+                raise Violation("REFUSED-CHANGED-" + op,
+                                f"{before.balances()} -> {after.balances()}: {text[:200]}",
+                                before.changed_fields(after))
             step["refusal"] = f"HTTP {status} {text[:300]}"
             return False
 
@@ -181,7 +183,8 @@ class LoanUnderTest:
             if changed or after.balances()[0] != before.balances()[0] or after.money_transactions() != before.money_transactions():
                 raise Violation("REPROCESS-CHANGES", f"{before.balances()} -> {after.balances()}; "
                                 f"lost {dict(before.money_transactions() - after.money_transactions())} "
-                                f"gained {dict(after.money_transactions() - before.money_transactions())}")
+                                f"gained {dict(after.money_transactions() - before.money_transactions())}",
+                                before.changed_fields(after))
 
         self.check(after)
         if op == "creditBalanceRefund" and after.status == "Overpaid" and after.overpaid > 0:
@@ -189,7 +192,8 @@ class LoanUnderTest:
             if product.get("accountingRule") == 3 and rules.fees_paid(before) and rules.fees_paid(after):
                 balance = totals["fee_receivable"]
                 if balance:
-                    raise Violation("OVERPAID-FEE-RECEIVABLE", f"overpaid {after.overpaid}, fee receivable {balance}")
+                    raise Violation("OVERPAID-FEE-RECEIVABLE",
+                                    f"overpaid {after.overpaid}, fee receivable {balance}", ["fee_receivable"])
 
         # Close of business never removes transactions.
         if op == "cob" and before.money_transactions() - after.money_transactions():
@@ -207,7 +211,9 @@ class LoanUnderTest:
             if same_day and self.previous[0] == target["id"] and self.previous[2] == before.marker() \
                     and self.previous[1].balances() != after.balances():
                 if self.include_known or not known.undo_restore_exception(self.kind, active):
-                    raise Violation("UNDO-RESTORES-" + self.previous[4], f"{self.previous[1].balances()} -> {after.balances()}")
+                    raise Violation("UNDO-RESTORES-" + self.previous[4],
+                                    f"{self.previous[1].balances()} -> {after.balances()}",
+                                    self.previous[1].changed_fields(after))
 
         if op == "undo_last_disbursement":
             # Undoing the last tranche removes only disbursements.
@@ -217,7 +223,9 @@ class LoanUnderTest:
 
         if self.previous and op == UNDO_PAIRS.get(self.previous[4]) and same_day and self.previous[2] == before.marker() \
                 and self.previous[1].balances() != after.balances():
-            raise Violation("PAIR-RESTORES-" + self.previous[4], f"{self.previous[1].balances()} -> {after.balances()}")
+            raise Violation("PAIR-RESTORES-" + self.previous[4],
+                            f"{self.previous[1].balances()} -> {after.balances()}",
+                            self.previous[1].changed_fields(after))
 
         undoable = op not in ("undo", "undo_previous", "cob", "reprocess", "undo_last_disbursement", "adjust")
         self.previous = (body.get("resourceId"), before, after.marker(), today, op) if undoable else None

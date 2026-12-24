@@ -3,6 +3,8 @@
   python -m ahs search  [--seconds 600] [--seed 1] [--length 14] [--include-known]
   python -m ahs shrink  FINDINGS.json [--all]
   python -m ahs replay  [EXAMPLE ...]
+  python -m ahs investigate FINDINGS.json [--index 0] [--limit 8]
+  python -m ahs investigate-3006
 
 Common options, before or after the command:
   --url https://localhost:8443  --user mifos  --password password  --tenant default
@@ -10,12 +12,13 @@ Common options, before or after the command:
 import argparse
 import collections
 from functools import partial
+from http.client import HTTPException
 import json
 import os
 import sys
 import time
 
-from . import environment, examples, history, refunds
+from . import environment, examples, history, investigation, refunds
 from .client import Fineract
 from .environment import KINDS
 
@@ -53,6 +56,7 @@ def search(args):
         if failure:
             findings.append({"kind": kind, "rule": failure.rule, "op": steps[stop]["op"], "seed": seed,
                              "generator": args.generator, "steps": steps[:stop + 1],
+                             "fields": list(history.fields(failure)),
                              "failure": str(failure), "include_known": args.include_known})
             save(out, findings)  # saved as they are found, so a crash later loses nothing
         seed += 1
@@ -62,7 +66,7 @@ def search(args):
     print(f"{histories} histories, {fineract.calls} API calls, {elapsed:.0f}s = {histories * 3600 / elapsed:.0f} histories/hour")
     print("operations (done/refused):", " ".join(
         f"{op}:{tried[(op, 'done')]}/{tried[(op, 'refused')]}" for op in sorted({o for o, _ in tried})))
-    for (kind, rule, op), hits in sorted(alike(findings).items(), key=lambda x: -len(x[1])):
+    for (kind, rule, op, fields), hits in sorted(alike(findings).items(), key=lambda x: -len(x[1])):
         print(f"FAIL {kind} {rule} at {op} x{len(hits)} first seed {hits[0]['seed']}: {hits[0]['failure'][:300]}")
     if errors:
         print(f"{len(errors)} histories could not run (not findings), first: {errors[0]['error'][:200]}")
@@ -92,7 +96,7 @@ def alike(findings):
     always, so all of them are saved. Files from older versions have no 'op'."""
     groups = collections.OrderedDict()
     for item in findings:
-        groups.setdefault((item["kind"], item["rule"], item.get("op")), []).append(item)
+        groups.setdefault((item["kind"], *history.saved_signature(item)), []).append(item)
     return groups
 
 
@@ -106,7 +110,11 @@ def shrink(args):
         started = time.time()
         steps = [{k: v for k, v in s.items() if k not in ("result", "refusal")} for s in item["steps"]]
         try:
-            short, replays, failure = history.shrink(fineract, env, item["kind"], steps, item["rule"], item.get("include_known", False))
+            expected = history.saved_signature(item) if item.get("op") else None
+            short, replays, failure = history.shrink(fineract, env, item["kind"], steps, item["rule"],
+                                                     item.get("include_known", False), expected=expected)
+            if failure == "NOT REPRODUCED":
+                failed += 1
         except Exception as error:  # network down, server restarting, ...: still try the other findings
             failed += 1
             print(f"\n[{item['kind']} {item['rule']}] seed {item['seed']}: NOT SHRUNK, {type(error).__name__}: {str(error)[:200]}")
@@ -158,6 +166,19 @@ def replay(args):
     sys.exit(1 if failures else 0)
 
 
+def investigate_finding(args):
+    with open(args.findings) as f:
+        items = json.load(f)
+    if not 0 <= args.index < len(items) or not 0 <= args.limit <= 20:
+        sys.exit("Choose an existing zero-based finding index and a limit from 0 to 20")
+    try:
+        fineract, env = connect(args)
+    except (RuntimeError, OSError, HTTPException, ValueError, KeyError) as error:
+        sys.exit(f"ERROR setup {error}")
+    for label, outcome, detail in investigation.run(fineract, env, items[args.index], args.limit):
+        print(f"{label} {outcome} {detail}", flush=True)
+
+
 def investigate(args):
     try:
         fineract, env = connect(args)
@@ -205,6 +226,11 @@ def build_parser():
     p.set_defaults(run=replay)
     p = sub.add_parser("investigate-3006", parents=[after_command], help="compare eight fee refund histories")
     p.set_defaults(run=investigate)
+    p = sub.add_parser("investigate", parents=[after_command], help="replay a saved finding and nearby variants")
+    p.add_argument("findings")
+    p.add_argument("--index", type=int, default=0)
+    p.add_argument("--limit", type=int, default=8, help="0 for original only, maximum 20")
+    p.set_defaults(run=investigate_finding)
     return parser
 
 

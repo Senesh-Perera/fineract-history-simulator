@@ -35,7 +35,7 @@ def check(snapshot, gl, kind):
         if t.get("manuallyReversed"):
             left = {a: str(v) for a, v in by_transaction_account.get(f"L{t['id']}", {}).items() if v}
             if left:
-                raise Violation("REVERSED-JE", f"{t['type']['value']} {t['amount']} left {left}")
+                raise Violation("REVERSED-JE", f"{t['type']['value']} {t['amount']} left {left}", left)
 
     # Repayment schedule and loan summary agree. Interest on products that recalculate it is a known exception.
     for field in ("principalOutstanding", "interestOutstanding", "feeChargesOutstanding", "penaltyChargesOutstanding"):
@@ -88,7 +88,7 @@ def check(snapshot, gl, kind):
     if snapshot.status == "Closed (obligations met)" and not snapshot.charged_off:
         left = {a: str(by_account[a]) for a in ("interest_receivable", "fee_receivable", "penalty_receivable") if by_account[a]}
         if left:
-            raise Violation("CLOSED-RECEIVABLE", f"closed loan left {left}")
+            raise Violation("CLOSED-RECEIVABLE", f"closed loan left {left}", left)
 
 
 def fees_paid(snapshot):

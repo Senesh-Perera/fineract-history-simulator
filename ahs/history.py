@@ -56,24 +56,52 @@ def play(fineract, env, kind, steps, include_known=False, verify=None):
     return (verify(loan) if verify else None), len(steps)
 
 
-def shrink(fineract, env, kind, steps, rule, include_known=False, budget=70):
+def fields(error):
+    # Older findings store only the exception text. Single-field rules identify
+    # the field in their name. A closed loan may have several residual accounts.
+    if error.fields:
+        return error.fields
+    if error.rule == "CLOSED-RECEIVABLE":
+        return tuple(k for k in ("fee_receivable", "interest_receivable", "penalty_receivable") if k in error.detail)
+    if error.rule == "OVERPAID-FEE-RECEIVABLE":
+        return ("fee_receivable",)
+    return ()
+
+
+def signature(error, op):
+    return error.rule, op, fields(error)
+
+
+def saved_signature(item):
+    error = Violation(item["rule"], item.get("failure", ""), item.get("fields", ()))
+    return signature(error, item.get("op"))
+
+
+def shrink(fineract, env, kind, steps, rule, include_known=False, budget=70, expected=None):
     """Remove steps and simplify values while the same rule still fails at the same kind of step.
     Returns (shorter steps, number of replays, final failure text)."""
+    steps = [dict(s) for s in steps]
     replays = 0
 
     v, i = play(fineract, env, kind, steps, include_known)
     if not v or v.rule != rule:
         return steps, replays, "NOT REPRODUCED"
-    failing_op = steps[i]["op"]
+    target = signature(v, steps[i]["op"])
+    if expected and target != expected:
+        return steps, replays, "NOT REPRODUCED"
 
     def still_fails(candidate):
         # Several bugs can break the same rule (FINERACT-3595 and -3597 both fail GL-PRINCIPAL), so a
         # shorter history only counts if it also fails at the same operation. Otherwise shrinking could
         # swap the bug that was found for a different one.
         nonlocal replays
+        if replays >= budget:
+            return False
+        candidate = [dict(s) for s in candidate]
         replays += 1
         v, j = play(fineract, env, kind, candidate, include_known)
-        return v is not None and v.rule == rule and candidate[j]["op"] == failing_op
+        return (v is not None and signature(v, candidate[j]["op"]) == target
+                and all(s.get("result") is True for s in candidate[:j]))
     # Keep only steps up to the failure that actually did something.
     steps = [s for s in steps[:i + 1] if s.get("result") or s is steps[i]]
 
@@ -98,7 +126,10 @@ def shrink(fineract, env, kind, steps, rule, include_known=False, budget=70):
         if any(s["day"] for s in steps) and still_fails(same_day):
             steps, changed = same_day, True
 
-    v, _ = play(fineract, env, kind, steps, include_known)
+    v, j = play(fineract, env, kind, steps, include_known)
+    if not v or signature(v, steps[j]["op"]) != target or any(s.get("result") is not True for s in steps[:j]):
+        return steps, replays, "NOT REPRODUCED"
+    steps = steps[:j + 1]
     return steps, replays, str(v)
 
 

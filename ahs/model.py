@@ -7,10 +7,11 @@ from decimal import Decimal
 class Violation(Exception):
     """A money rule failed. `rule` is a stable name used to group failures and to keep shrinking honest."""
 
-    def __init__(self, rule, detail):
+    def __init__(self, rule, detail, fields=()):
         super().__init__(f"{rule}: {detail}")
         self.rule = rule
         self.detail = detail
+        self.fields = tuple(sorted(fields))
 
 
 def money(value):
@@ -53,6 +54,11 @@ class Snapshot:
         return tuple(str(money(s.get(k))) for k in (
             "principalOutstanding", "interestOutstanding", "feeChargesOutstanding",
             "penaltyChargesOutstanding", "totalOutstanding")) + (str(self.overpaid), self.status, self.charged_off)
+
+    def changed_fields(self, other):
+        names = ("principalOutstanding", "interestOutstanding", "feeChargesOutstanding",
+                 "penaltyChargesOutstanding", "totalOutstanding", "overpaid", "status", "chargedOff")
+        return [name for name, a, b in zip(names, self.balances(), other.balances()) if a != b]
 
     def money_transactions(self):
         """Active transactions as (type, date, amount), leaving out ones Fineract adds or rebuilds by itself
