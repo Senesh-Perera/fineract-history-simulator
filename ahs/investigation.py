@@ -53,8 +53,8 @@ def run(fineract, env, item, limit):
         except (RuntimeError, OSError, HTTPException, ValueError, KeyError) as error:
             return "ERROR", str(error), []
         played = steps[:stop+1]
-        if failure and failure.rule.startswith(("SERVER-ERROR-", "READ-FAILED-")):
-            return "ERROR", f"step {stop+1} {failure}", []
+        if failure and failure.inconclusive:
+            return failure.inconclusive, f"step {stop+1} {failure}", []
         for i, step in enumerate(played):
             # Legacy histories did not mark the triggering step as accepted.
             if failure and i == stop and "result" not in step:
@@ -68,7 +68,7 @@ def run(fineract, env, item, limit):
         last = played[-1]
         detail = f"step {len(played)} {last['op']} {failure or ''} {last.get('observed', '')}"
         refused = [i+1 for i, s in enumerate(played) if s.get("result") is False]
-        skipped = [i+1 for i, s in enumerate(played) if s.get("result") is None]
+        skipped = [i+1 for i, s in enumerate(played) if "result" in s and s["result"] is None]
         if refused or skipped:
             detail += f" recorded refusals={refused} skips={skipped}"
         if failure and failure.rule.startswith("REFUSED-"):
@@ -84,17 +84,10 @@ def run(fineract, env, item, limit):
             target = actual  # Pin direction on first reproduction of a legacy finding.
         return "SAME", detail, played
 
-    source = item["steps"]
+    source = history.recorded_steps(item)
     if not source:
         yield "original", "INVALID", "empty finding"
         return
-    # Older search files included the unexecuted tail. The first step without
-    # a result immediately after the recorded prefix was the failing operation.
-    if "generator" not in item and any("result" in s for s in source):
-        for i, s in enumerate(source):
-            if "result" not in s:
-                source = source[:i+1]
-                break
     outcome, detail, original = replay(source, original=True)
     yield "original", outcome, detail
     if outcome == "SAME":

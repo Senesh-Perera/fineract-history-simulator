@@ -32,6 +32,8 @@ def connect(args):
 
 def record_attempts(tried, steps):
     for step in steps:
+        if "result" not in step:  # interrupted operation, not a skip
+            continue
         result = {True: "done", False: "refused", None: "skipped"}.get(step.get("result"))
         tried[(step["op"], result)] += 1
         if step["op"] == "creditBalanceRefund" and result == "done":
@@ -39,11 +41,20 @@ def record_attempts(tried, steps):
             tried[("creditBalanceRefund", "partial" if partial else "full")] += 1
 
 
+def lifecycle_counts(steps):
+    """Count histories with at least one accepted operation in each category."""
+    accepted = [s for s in steps if s.get("result") is True]
+    return (any("last_due_day" in s and s["day"] >= s["last_due_day"] for s in accepted),
+            any(s["op"] in ("reAge", "reAmortize") for s in accepted))
+
+
 def search(args):
     if args.focus and args.length < 3:
         sys.exit("Fee refund searches need at least three planned steps")
     fineract, env = connect(args)
     findings = []
+    inconclusive = []
+    reached = restructured = 0
     tried = collections.Counter()
     errors = []
     out = new_findings_file(args.seed)
@@ -71,14 +82,23 @@ def search(args):
             seed += 1
             continue
         errors_in_a_row = 0
-        record_attempts(tried, steps[:stop + 1])
+        played = steps[:stop + 1]
+        record_attempts(tried, played)
+        at_maturity, changed_terms = lifecycle_counts(played)
+        reached += at_maturity
+        restructured += changed_terms
         if failure:
-            findings.append({"kind": kind, "rule": failure.rule, "op": steps[stop]["op"], "seed": seed,
-                             "generator": args.generator, "steps": steps[:stop + 1],
-                             "fields": list(history.fields(failure)),
-                             "directions": failure.directions,
-                             "failure": str(failure), "include_known": args.include_known})
-            save(out, findings)  # saved as they are found, so a crash later loses nothing
+            item = {"kind": kind, "rule": failure.rule, "op": steps[stop]["op"], "seed": seed,
+                    "generator": args.generator, "steps": played, "fields": list(history.fields(failure)),
+                    "directions": failure.directions, "diagnostic": failure.diagnostic,
+                    "failure": str(failure), "include_known": args.include_known}
+            if failure.inconclusive:
+                print(f"{failure.inconclusive} seed {seed} step {stop+1}: {failure}")
+                inconclusive.append(item)
+                save(out + ".inconclusive.json", inconclusive)
+            else:
+                findings.append(item)
+                save(out, findings)
         seed += 1
         histories += 1
     elapsed = max(time.time() - started, 1)
@@ -91,11 +111,15 @@ def search(args):
         for op in sorted({o for o, _ in tried})))
     print(f"accepted credit refunds: {tried['creditBalanceRefund', 'partial']} partial, "
           f"{tried['creditBalanceRefund', 'full']} full")
-    for (kind, rule, op, fields, directions), hits in sorted(alike(findings).items(), key=lambda x: -len(x[1])):
+    print(f"histories with accepted steps on/after last due date: {reached}/{histories}, "
+          f"accepted re-age or re-amortization: {restructured}/{histories}")
+    for (kind, rule, op, *_), hits in sorted(alike(findings).items(), key=lambda x: -len(x[1])):
         print(f"FAIL {kind} {rule} at {op} x{len(hits)} first seed {hits[0]['seed']}: {hits[0]['failure'][:300]}")
     if errors:
         print(f"{len(errors)} histories could not run (not findings), first: {errors[0]['error'][:200]}")
     print(f"saved {len(findings)} failures in {out}")
+    if inconclusive or errors:
+        sys.exit(2)
 
 
 def new_findings_file(seed):
@@ -103,6 +127,9 @@ def new_findings_file(seed):
     number = 1
     while True:
         out = f"findings-{seed}.json" if number == 1 else f"findings-{seed}-{number}.json"
+        if os.path.exists(out + ".inconclusive.json"):
+            number += 1
+            continue
         try:
             with open(out, "x") as f:
                 json.dump([], f)
@@ -136,7 +163,7 @@ def shrink(args):
     reduced = []
     for item in chosen:
         started = time.time()
-        steps = [{k: v for k, v in s.items() if k not in ("result", "refusal")} for s in item["steps"]]
+        steps = [{k: v for k, v in s.items() if k not in ("result", "refusal")} for s in history.recorded_steps(item)]
         try:
             expected = history.saved_signature(item) if item.get("op") else None
             confirmed = {}
@@ -192,14 +219,27 @@ def replay(args):
         options = {}
         if "fee_income" in ex:
             options["verify"] = partial(examples.verify_fee_refund, expected_income=ex["fee_income"])
-        failure, stop = history.play(fineract, env, ex["kind"], steps, include_known=True, **options)
+        try:
+            failure, stop = history.play(fineract, env, ex["kind"], steps, include_known=True, **options)
+        except (RuntimeError, HTTPException, OSError) as error:
+            print(f"ERROR {name}: {error}")
+            failures += 1
+            continue
         rule = failure.rule if failure else None
         expected = ex["expect"]
-        ok = rule == expected or (expected and rule and rule.startswith(expected))
         problem = not_played(steps[:stop])   # the steps before the failing one, or all of them
-        ok = ok and not problem
-        failures += not ok
-        print(f"{'OK  ' if ok else 'DIFF'} {name} ({ex['ticket']}): expected {expected or 'no failure'}, got {failure or 'no failure'}"
+        required_step = len(steps) - 1 if expected else len(steps)
+        outcome = "DIFF"
+        if failure and failure.inconclusive == "ERROR":
+            outcome = "ERROR"
+        elif not problem and rule == expected and stop == required_step:
+            if failure and failure.inconclusive:
+                outcome = failure.inconclusive
+            elif not failure or failure.diagnostic == ex.get("diagnostic"):
+                outcome = "OK"
+        failures += outcome != "OK"
+        where = f" at step {stop+1}" if failure and stop < len(steps) else ""
+        print(f"{outcome:<4} {name} ({ex['ticket']}): expected {expected or 'no failure'}, got {failure or 'no failure'}{where}"
               + (f", but {problem}" if problem else ""))
     sys.exit(1 if failures else 0)
 
@@ -213,8 +253,12 @@ def investigate_finding(args):
         fineract, env = connect(args)
     except (RuntimeError, OSError, HTTPException, ValueError, KeyError) as error:
         sys.exit(f"ERROR setup {error}")
+    inconclusive = False
     for label, outcome, detail in investigation.run(fineract, env, items[args.index], args.limit):
         print(f"{label} {outcome} {detail}", flush=True)
+        inconclusive |= outcome in ("ERROR", "UNCONFIRMED")
+    if inconclusive:
+        sys.exit(2)
 
 
 def investigate(args):
@@ -253,7 +297,7 @@ def build_parser():
     p.add_argument("--length", type=int, default=14)
     p.add_argument("--include-known", action="store_true", help="do not steer around known failures")
     p.add_argument("--count", type=int, help="maximum seeds to attempt")
-    p.add_argument("--generator", choices=("legacy", "v2"), default="v2")
+    p.add_argument("--generator", choices=("legacy", "v2", "lifecycle"), default="v2")
     p.add_argument("--focus", choices=("fee-refund",), help="sample plans likely to refund a credit after paying fees")
     p.set_defaults(run=search)
     p = sub.add_parser("shrink", parents=[after_command], help="shrink the failures in a findings file")

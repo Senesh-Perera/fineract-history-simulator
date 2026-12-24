@@ -114,7 +114,7 @@ class History(unittest.TestCase):
             for i, s in enumerate(steps):
                 s["result"] = True
                 if seen == ["repay", "reAmortize"] and s["op"] == "repay" and s["amount"] == 700:
-                    return Violation("SERVER-ERROR-repay", "HTTP 500"), i
+                    return Violation("SERVER-ERROR-repay", "HTTP 500", diagnostic="Loop exceeded 400 iterations"), i
                 if s["op"] == ("repay", "reAmortize", None)[len(seen)]:
                     seen.append(s["op"])
             return None, len(steps)

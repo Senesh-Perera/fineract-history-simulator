@@ -2,6 +2,9 @@
 the rule that fails with `expect` (None means the history must pass every rule)."""
 
 
+from .model import ITERATION_LIMIT
+
+
 def step(op, day=0, amount=100, back=0, pick=0):
     return {"op": op, "day": day, "amount": amount, "back": back, "pick": pick}
 
@@ -38,6 +41,7 @@ EXAMPLES = {
     },
     "3614-reamortize-then-repay": {
         "ticket": "FINERACT-3614", "kind": "progressive_recalc", "expect": "SERVER-ERROR-repay",
+        "diagnostic": ITERATION_LIMIT,
         "steps": [step("repay", 42), step("reAmortize", 42), step("repay", 63, 700)],
     },
     "3614-control-no-reamortize": {

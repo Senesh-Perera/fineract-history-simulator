@@ -3,7 +3,7 @@ import datetime
 import random
 
 from .loan import OPERATIONS, START, LoanUnderTest
-from .model import CREDITS, Violation, money
+from .model import CREDITS, Violation, money, to_date
 
 AMOUNTS = [50, 100, 100.37, 155, 250, 400, 700]
 
@@ -11,24 +11,41 @@ AMOUNTS = [50, 100, 100.37, 155, 250, 400, 700]
 def generate(seed, length=14, version="legacy"):
     """The same seed always gives the same history. Each step has an operation, an amount, how many days
     it is back-dated, a number used to pick a transaction or charge, and the day (from START) it runs on."""
-    if version not in ("legacy", "v2"):
+    if version not in ("legacy", "v2", "lifecycle"):
         raise ValueError(version)
     rng = random.Random(seed)
     amounts = random.Random(f"v2:{seed}")
+    timing = random.Random(f"dates:{seed}")
     steps, day = [], 0
     for _ in range(length):
         op = rng.choices([o for o, _ in OPERATIONS], [w for _, w in OPERATIONS])[0]
         step = {"op": op, "amount": rng.choice(AMOUNTS), "back": rng.choice([0, 0, 0, 0, 1, 5, 12]), "pick": rng.randrange(6)}
         day += rng.choice([0, 0, 0, 1, 3, 10, 20])
         step["day"] = day
-        if version == "v2":
+        if version in ("v2", "lifecycle"):
             if op == "fee":
                 step["fee_amount"] = amounts.randint(1, 2000) / 100
                 step["pick"] = amounts.randrange(6)  # due today or 9..45 days later
             elif op == "creditBalanceRefund":
                 step["refund_mode"] = amounts.choice(("cent", "half", "less_cent", "full"))
+        if version == "lifecycle" and len(steps) % 3 == 1:
+            step["due_offset"] = timing.choice((-1, 0, 1))
         steps.append(step)
     return steps
+
+
+def resolve_day(step, current, periods):
+    """Anchor to the next reachable due date. Consume the hint so replay keeps the concrete date."""
+    dates = sorted({(to_date(p["dueDate"]) - START).days for p in periods if p.get("dueDate")})
+    offset = step.pop("due_offset", None)
+    day = max(current, step["day"])
+    if offset is not None:
+        day = next((due + offset for due in dates if due > current and due + offset > current), day)
+    step["day"] = day
+    step.pop("last_due_day", None)
+    if dates:
+        step["last_due_day"] = dates[-1]
+    return day
 
 
 def plans_fee_refund(steps):
@@ -57,16 +74,16 @@ def play(fineract, env, kind, steps, include_known=False, verify=None):
         step.pop("refusal", None)
         step.pop("result", None)
         step.pop("observed", None)
-        if step["day"] != current:
-            current = step["day"]
+        day = resolve_day(step, current, loan.snapshot.periods)
+        if day != current:
+            current = day
             fineract.set_business_date((START + datetime.timedelta(current)).isoformat())
         try:
             step["result"] = loan.step(step, START + datetime.timedelta(current))
         except Violation as v:
             return v, i
         except RuntimeError as error:
-            # Reading the loan back after a step was refused by the server (for example HTTP 500 on GET):
-            # that is a Fineract failure too, so report it like a rule failure and let it be shrunk.
+            # An incomplete observation cannot establish a financial discrepancy.
             return Violation("READ-FAILED-" + step["op"], str(error)[:400]), i
     return (verify(loan) if verify else None), len(steps)
 
@@ -84,15 +101,26 @@ def fields(error):
 
 
 def signature(error, op):
-    return error.rule, op, fields(error), tuple(sorted(error.directions.items()))
+    return error.rule, op, fields(error), tuple(sorted(error.directions.items())), error.diagnostic
+
+
+def recorded_steps(item):
+    """Old findings stored the unplayed tail after the first step with no result."""
+    steps = item["steps"]
+    if "generator" not in item and any("result" in s for s in steps):
+        for i, step in enumerate(steps):
+            if "result" not in step:
+                return steps[:i+1]
+    return steps
 
 
 def saved_signature(item):
-    error = Violation(item["rule"], item.get("failure", ""), item.get("fields", ()))
+    error = Violation(item["rule"], item.get("failure", ""), item.get("fields", ()),
+                      diagnostic=item.get("diagnostic"))
     error.directions = item.get("directions", {})
     if "directions" not in item and item.get("steps") and fields(error) == ("fee_receivable",):
         # Earlier v2 refund findings already stored the actual balance.
-        balance = item["steps"][-1].get("observed", {}).get("fee_receivable")
+        balance = recorded_steps(item)[-1].get("observed", {}).get("fee_receivable")
         if balance is not None and item["rule"] in ("OVERPAID-FEE-RECEIVABLE", "CLOSED-RECEIVABLE"):
             error = Violation(error.rule, error.detail, fields(error), deltas={"fee_receivable": balance})
     return signature(error, item.get("op"))
@@ -100,7 +128,8 @@ def saved_signature(item):
 
 def matches_saved(actual, expected):
     # Legacy findings may lack direction. Use this fallback only on initial replay.
-    return actual[:3] == expected[:3] and (not expected[3] or actual[3] == expected[3])
+    return (actual[:3] == expected[:3] and (not expected[3] or actual[3] == expected[3])
+            and actual[4] == expected[4])
 
 
 def shrink(fineract, env, kind, steps, rule, include_known=False, budget=70, expected=None, confirmed=None):
@@ -110,7 +139,7 @@ def shrink(fineract, env, kind, steps, rule, include_known=False, budget=70, exp
     replays = 0
 
     v, i = play(fineract, env, kind, steps, include_known)
-    if not v or v.rule != rule:
+    if not v or v.inconclusive or v.rule != rule or (expected and i != len(steps) - 1):
         return steps, replays, "NOT REPRODUCED"
     target = signature(v, steps[i]["op"])
     if expected and not matches_saved(target, expected):
@@ -126,7 +155,7 @@ def shrink(fineract, env, kind, steps, rule, include_known=False, budget=70, exp
         candidate = [dict(s) for s in candidate]
         replays += 1
         v, j = play(fineract, env, kind, candidate, include_known)
-        return (v is not None and j == len(candidate) - 1 and signature(v, candidate[j]["op"]) == target
+        return (v is not None and not v.inconclusive and j == len(candidate) - 1 and signature(v, candidate[j]["op"]) == target
                 and all(s.get("result") is True for s in candidate[:j]))
     # Keep only steps up to the failure that actually did something.
     steps = [s for s in steps[:i + 1] if s.get("result") or s is steps[i]]
@@ -153,11 +182,11 @@ def shrink(fineract, env, kind, steps, rule, include_known=False, budget=70, exp
             steps, changed = same_day, True
 
     v, j = play(fineract, env, kind, steps, include_known)
-    if not v or j != len(steps) - 1 or signature(v, steps[j]["op"]) != target or any(s.get("result") is not True for s in steps[:j]):
+    if not v or v.inconclusive or j != len(steps) - 1 or signature(v, steps[j]["op"]) != target or any(s.get("result") is not True for s in steps[:j]):
         return steps, replays, "NOT REPRODUCED"
     steps = steps[:j + 1]
     if confirmed is not None:
-        confirmed.update(directions=v.directions, fields=list(fields(v)), op=steps[j]["op"])
+        confirmed.update(directions=v.directions, fields=list(fields(v)), op=steps[j]["op"], diagnostic=v.diagnostic)
     return steps, replays, str(v)
 
 

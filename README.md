@@ -35,17 +35,39 @@ failures already found, see `ahs/known.py`).
 The first run saves the products it created in `.ahs-env-<host>-<port>-<tenant>.json` and later runs reuse them.
 If the database was reset, they are created again.
 
-`search` saves every failure. Running it again with the same seed writes a new file (`findings-1-2.json`, ...), so
+`search` saves findings and separates inconclusive responses as described below.
+Running it again with the same seed writes a new file (`findings-1-2.json`, ...), so
 earlier findings are never replaced. By default `shrink` groups by loan type, rule, operation and affected fields because
 those are often the same bug.
 
-`replay` reports an example as OK only if Fineract accepted every step before the expected failure (or every step,
-for a control), so an example whose steps were refused cannot pass by accident.
+`replay` requires the expected failure at the specified final step and acceptance of all earlier
+steps. Controls must complete every step. An OK for a known failure means the expected
+symptom appeared. A healthy build can therefore produce DIFF on an old example.
+
+### Server responses
+
+For FINERACT-3614 the final repayment must return HTTP 500 with the diagnostic
+`Loop exceeded 400 iterations` (optionally followed by `. Possible infinite loop.`)
+in a recognized message field. A generic 500 at that step
+is UNCONFIRMED even if an operator can see the exception in the server log. The prototype
+does not read logs. A failure on an earlier step cannot match.
+
+Service errors such as gateway timeouts and incomplete reads are ERROR. Fineract also
+uses HTTP 503 for some refused chargebacks and write-off reversals, and HTTP 501 for
+unsupported re-amortization. Only the specific operation, status and structured code
+pairs in `ahs/model.py` take the ordinary refusal path, which checks the loan again.
+
+Search writes ambiguous responses and service or read failures returned by a step
+to `findings-<seed>.json.inconclusive.json` alongside the main file. Setup and connection
+exceptions are printed separately. Search exits 2 on incomplete runs of this kind.
+Replay exits 1 for any unmatched example. Investigation exits 2 for an ERROR or
+UNCONFIRMED result. Neither shrinking nor investigation treats those as a reproduction.
 
 ### Seeded search and saved findings
 
 ```sh
 python -m ahs search --generator v2 --seed 100 --length 14 --count 20 --seconds 600
+python -m ahs search --generator lifecycle --seed 100 --length 14 --count 20 --seconds 600
 python -m ahs search --generator legacy --seed 100 --length 14 --count 20
 python -m ahs search --focus fee-refund --seed 80001 --count 20 --seconds 300
 python -m ahs investigate findings-100.json --index 0 --limit 0
@@ -58,6 +80,19 @@ Search defaults to `v2`. Specify `legacy` to regenerate earlier seeds. Direct Py
 The live loan determines which steps apply. The time and optional seed count limits are checked
 between histories. Search saves attempted steps through the first failure, including recorded
 skips, refusals and accepted operations. It leaves existing files intact.
+
+`lifecycle` uses the same operations, amount choices and backdating as v2. At steps
+2, 5, 8 and every third step thereafter it tries to move the business date to one day
+before, on or one day after the next reachable installment date. It reads the current
+schedule before the step, so a changed schedule affects subsequent choices. Other steps
+keep the later of the current business date and their v2 date. Saved findings store the
+resolved dates for replay. A deliberate shrinking attempt can still try every step on day zero.
+
+Compare the two generators with the same starting seed, count, length and loan settings.
+The final due date metric counts histories with at least one accepted operation on a
+business date at or beyond the last due date in the preceding snapshot. A transaction
+may be backdated. Reaching that date does not imply a paid-off loan. A second counter
+tracks histories with an accepted re-age or re-amortization. Neither counts refusals or skips.
 
 Use `--focus fee-refund` when you want more attempts at refunds involving fees. It scans
 up to 100,000 plans from the starting seed. It selects histories with a fee, a later repayment,
@@ -82,7 +117,8 @@ one-cent amount shift, fee swap, due-date change or removal. The limit is 0 to 2
 SAME requires the same rule, financial fields and final triggering operation. Where the rule
 records a difference, its sign must also match. DIFFERENT means another failure.
 PASS means no violation, INVALID flags changed acceptance, and ERROR covers
-setup, server and read failures. Recorded no-ops are reported separately. A legacy record
+setup, service and read failures. UNCONFIRMED means the server failure lacked an
+identifying diagnostic. Recorded no-ops are reported separately. A legacy record
 without an operation cannot establish SAME. Matching the signature does not prove a common cause.
 
 Shrinking rechecks the signature on the final replay. Older files without a triggering operation

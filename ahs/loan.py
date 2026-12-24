@@ -154,11 +154,11 @@ class LoanUnderTest:
             if op == "adjust":
                 target = None   # an adjustment replaces the transaction, so the undo rules do not apply
 
-        text = json.dumps(body)
-        # A step never fails inside the server.
-        if status in (500, 502, 504) or "integrity" in text or "nknown data" in text:
-            raise Violation("SERVER-ERROR-" + op, f"HTTP {status} {text[:400]}")
+        failure = model.response_failure(op, status, body)
+        if failure:
+            raise failure
         if status >= 300:
+            text = json.dumps(body)
             # A refused step changes nothing.
             after = self.read()
             if after.balances() != before.balances() or len(after.transactions) != len(before.transactions):

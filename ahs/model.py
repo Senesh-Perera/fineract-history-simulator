@@ -7,13 +7,57 @@ from decimal import Decimal
 class Violation(Exception):
     """A money rule failed. `rule` is a stable name used to group failures and to keep shrinking honest."""
 
-    def __init__(self, rule, detail, fields=(), *, deltas=None):
+    def __init__(self, rule, detail, fields=(), *, deltas=None, diagnostic=None):
         super().__init__(f"{rule}: {detail}")
         self.rule = rule
         self.detail = detail
         self.fields = tuple(sorted(fields))
+        self.diagnostic = diagnostic
         # Magnitudes may shrink. The sign of each financial difference must survive.
         self.directions = {key: 1 if money(v) > 0 else -1 for key, v in (deltas or {}).items() if money(v)}
+
+    @property
+    def inconclusive(self):
+        if self.rule.startswith(("READ-FAILED-", "SERVICE-ERROR-")):
+            return "ERROR"
+        if self.rule.startswith("SERVER-ERROR-") and not self.diagnostic:
+            return "UNCONFIRMED"
+        return None
+
+
+ITERATION_LIMIT = "Loop exceeded 400 iterations"
+ITERATION_MESSAGES = (ITERATION_LIMIT, ITERATION_LIMIT + ".", ITERATION_LIMIT + ". Possible infinite loop.")
+
+# Fineract also uses 5xx for explicit business refusals. Only these exact
+# combinations may continue to the normal read-back check for unchanged state.
+REFUSALS = {
+    (503, "chargeback"): ("error.msg.platform.service.unavailable", "error.msg.loan.chargeback.operation.not.allowed"),
+    (503, "undowriteoff"): ("error.msg.platform.service.unavailable", "error.msg.loan.status.not.written.off.update.not.allowed"),
+    (501, "reAmortize"): ("validation.msg.not.implemented", "not.implemented"),
+}
+
+
+def response_failure(op, status, body):
+    """Use only known application diagnostics. Timestamps, paths and HTTP 500 alone are ambiguous."""
+    if status < 300:
+        return None
+    if (status, op) in REFUSALS and isinstance(body, dict):
+        outer, inner = REFUSALS[status, op]
+        errors = body.get("errors")
+        if (body.get("userMessageGlobalisationCode") == outer and isinstance(errors, list) and errors
+                and all(isinstance(e, dict) and e.get("userMessageGlobalisationCode") == inner for e in errors)):
+            return None
+    detail = f"HTTP {status} {str(body)[:400]}"
+    if status in (408, 429, 502, 503, 504):
+        return Violation("SERVICE-ERROR-" + op, detail)
+    if status >= 500 or "integrity" in str(body).lower() or "unknown data" in str(body).lower():
+        diagnostic = None
+        if status == 500 and isinstance(body, dict):
+            messages = (body.get(k) for k in ("message", "developerMessage", "defaultUserMessage", "detail"))
+            if any(isinstance(m, str) and m.strip() in ITERATION_MESSAGES for m in messages):
+                diagnostic = ITERATION_LIMIT
+        return Violation("SERVER-ERROR-" + op, detail, diagnostic=diagnostic)
+    return None
 
 
 def money(value):
