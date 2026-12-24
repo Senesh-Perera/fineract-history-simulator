@@ -42,8 +42,28 @@ those are often the same bug.
 `replay` reports an example as OK only if Fineract accepted every step before the expected failure (or every step,
 for a control), so an example whose steps were refused cannot pass by accident.
 
-The same seed always produces the same history, so any failure can be replayed. Shrinking keeps a shorter
-history only if the same rule fails at the same kind of step, so it cannot swap one bug for another.
+### Seeded search and saved findings
+
+```sh
+python -m ahs search --generator v2 --seed 100 --length 14 --count 20 --seconds 600
+python -m ahs search --generator legacy --seed 100 --length 14 --count 20
+python -m tests.coverage_probe
+```
+
+Search defaults to `v2`. Specify `legacy` to regenerate earlier seeds. Direct Python calls to
+`history.generate(seed)` retain the legacy default. The seed and version determine a plan.
+The live loan determines which steps apply. The time and optional seed count limits are checked
+between histories. Search saves attempted steps through the first failure, including recorded
+skips, refusals and accepted operations. It leaves existing files intact.
+
+V2 uses a separate seeded random stream for fees and refund choices. Fee amounts range from
+0.01 to 20.00 and due dates use offsets of 0, 9, 18, 27, 36 or 45 days. Different offsets can
+fall in one installment. At each refund, the simulator reads the current credit and chooses one
+cent, half rounded down to cents, the balance less one cent, or all of it. Below one cent it
+skips. With one cent every choice returns one cent. A recorded `refund_amount` takes precedence
+on replay. A smaller available credit cannot silently reduce that amount. Old JSON without modes
+or resolved refunds still uses its original `pick` and cap. The offline probe compares seeds
+1 through 10,000 with 14 steps and independently assigns 49.70 to each refund.
 
 ## Rules
 

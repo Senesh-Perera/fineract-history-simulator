@@ -8,16 +8,25 @@ from .model import Violation
 AMOUNTS = [50, 100, 100.37, 155, 250, 400, 700]
 
 
-def generate(seed, length=14):
+def generate(seed, length=14, version="legacy"):
     """The same seed always gives the same history. Each step has an operation, an amount, how many days
     it is back-dated, a number used to pick a transaction or charge, and the day (from START) it runs on."""
+    if version not in ("legacy", "v2"):
+        raise ValueError(version)
     rng = random.Random(seed)
+    amounts = random.Random(f"v2:{seed}")
     steps, day = [], 0
     for _ in range(length):
         op = rng.choices([o for o, _ in OPERATIONS], [w for _, w in OPERATIONS])[0]
         step = {"op": op, "amount": rng.choice(AMOUNTS), "back": rng.choice([0, 0, 0, 0, 1, 5, 12]), "pick": rng.randrange(6)}
         day += rng.choice([0, 0, 0, 1, 3, 10, 20])
         step["day"] = day
+        if version == "v2":
+            if op == "fee":
+                step["fee_amount"] = amounts.randint(1, 2000) / 100
+                step["pick"] = amounts.randrange(6)  # due today or 9..45 days later
+            elif op == "creditBalanceRefund":
+                step["refund_mode"] = amounts.choice(("cent", "half", "less_cent", "full"))
         steps.append(step)
     return steps
 
@@ -30,6 +39,9 @@ def play(fineract, env, kind, steps, include_known=False, verify=None):
     loan = LoanUnderTest(fineract, env, kind, include_known)
     current = 0
     for i, step in enumerate(steps):
+        step.pop("refusal", None)
+        step.pop("result", None)
+        step.pop("observed", None)
         if step["day"] != current:
             current = step["day"]
             fineract.set_business_date((START + datetime.timedelta(current)).isoformat())
@@ -74,6 +86,8 @@ def shrink(fineract, env, kind, steps, rule, include_known=False, budget=70):
                 steps, changed = candidate, True
         for step in steps:                                # try plainer values
             for field, plain in (("back", 0), ("pick", 0), ("amount", 100)):
+                if "refund_amount" in step and field in ("pick", "amount"):
+                    continue
                 if step[field] != plain:
                     old, step[field] = step[field], plain
                     if still_fails(steps):
@@ -94,6 +108,9 @@ def describe(kind, steps):
     for s in steps:
         when = (START + datetime.timedelta(s["day"])).isoformat()
         back = f", back-dated {s['back']} days" if s["back"] else ""
+        if s["op"] in ("fee", "penalty", "creditBalanceRefund"):
+            back = ""
         amount = s.get("fee_amount", 10) if s["op"] == "fee" else s["amount"]
+        amount = s.get("refund_amount", amount)
         lines.append(f"When on {when}: {s['op']} amount {amount}{back} (pick {s['pick']})")
     return "\n".join(lines)

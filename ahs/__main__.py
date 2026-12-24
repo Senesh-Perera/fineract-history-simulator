@@ -33,9 +33,9 @@ def search(args):
     errors = []
     out = new_findings_file(args.seed)
     started, seed, histories, errors_in_a_row = time.time(), args.seed, 0, 0
-    while time.time() - started < args.seconds:
+    while time.time() - started < args.seconds and (args.count is None or seed - args.seed < args.count):
         kind = KINDS[seed % len(KINDS)]
-        steps = history.generate(seed, args.length)
+        steps = history.generate(seed, args.length, args.generator)
         try:
             failure, stop = history.play(fineract, env, kind, steps, args.include_known)
         except Exception as error:  # setup refused, network down, ...: not a finding, but keep going
@@ -51,12 +51,14 @@ def search(args):
         for s in steps[:stop + 1]:
             tried[(s["op"], {True: "done", False: "refused", None: "skipped"}.get(s.get("result")))] += 1
         if failure:
-            findings.append({"kind": kind, "rule": failure.rule, "op": steps[stop]["op"], "seed": seed, "steps": steps,
+            findings.append({"kind": kind, "rule": failure.rule, "op": steps[stop]["op"], "seed": seed,
+                             "generator": args.generator, "steps": steps[:stop + 1],
                              "failure": str(failure), "include_known": args.include_known})
             save(out, findings)  # saved as they are found, so a crash later loses nothing
         seed += 1
         histories += 1
     elapsed = max(time.time() - started, 1)
+    print(f"generator={args.generator}")
     print(f"{histories} histories, {fineract.calls} API calls, {elapsed:.0f}s = {histories * 3600 / elapsed:.0f} histories/hour")
     print("operations (done/refused):", " ".join(
         f"{op}:{tried[(op, 'done')]}/{tried[(op, 'refused')]}" for op in sorted({o for o, _ in tried})))
@@ -191,6 +193,8 @@ def build_parser():
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--length", type=int, default=14)
     p.add_argument("--include-known", action="store_true", help="do not steer around known failures")
+    p.add_argument("--count", type=int, help="maximum seeds to attempt")
+    p.add_argument("--generator", choices=("legacy", "v2"), default="v2")
     p.set_defaults(run=search)
     p = sub.add_parser("shrink", parents=[after_command], help="shrink the failures in a findings file")
     p.add_argument("findings")

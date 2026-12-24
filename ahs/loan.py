@@ -3,7 +3,7 @@ import collections
 import datetime
 import json
 import uuid
-from decimal import Decimal
+from decimal import Decimal, ROUND_DOWN
 
 from . import known, model, rules
 from .client import LOCALE
@@ -24,6 +24,22 @@ OPERATIONS = [
 
 # A step and the step that undoes it: doing both on the same day must leave the loan as it was.
 UNDO_PAIRS = {"writeoff": "undowriteoff", "charge-off": "undo-charge-off", "reAge": "undoReAge", "reAmortize": "undoReAmortize"}
+
+
+def refund_amount(step, available):
+    """Saved concrete refunds take priority. Legacy steps keep the original cap and pick."""
+    if "refund_amount" in step:
+        return Decimal(str(step["refund_amount"]))
+    if available <= 0:
+        return Decimal(0)
+    if "refund_mode" not in step:
+        return available if step["pick"] % 2 else min(available, Decimal(str(step["amount"])))
+    cent = Decimal("0.01")
+    credit = available.quantize(cent, rounding=ROUND_DOWN)
+    if credit <= cent:
+        return credit
+    return {"cent": cent, "half": (credit / 2).quantize(cent, rounding=ROUND_DOWN),
+            "less_cent": credit - cent, "full": credit}[step["refund_mode"]]
 
 
 def new_client(fineract):
@@ -93,9 +109,11 @@ class LoanUnderTest:
         elif op == "undo_last_disbursement":
             status, body = f.request("POST", f"{loan}?command=undolastdisbursal", {})
         elif op == "creditBalanceRefund":
-            if before.overpaid <= 0:
+            refund = refund_amount(step, before.overpaid)
+            step["credit_before"] = str(before.overpaid)
+            step["refund_amount"] = str(refund)
+            if refund <= 0 or refund > before.overpaid:
                 return None
-            refund = before.overpaid if step["pick"] % 2 else min(before.overpaid, Decimal(str(step["amount"])))
             status, body = f.request("POST", f"{tx}?command={op}",
                                      dict(LOCALE, transactionDate=today.isoformat(), transactionAmount=float(refund)))
         elif op in ("writeoff", "charge-off"):
@@ -147,7 +165,13 @@ class LoanUnderTest:
             step["refusal"] = f"HTTP {status} {text[:300]}"
             return False
 
+        step["result"] = True  # accepted even if a subsequent check raises
         after = self.snapshot = self.read()
+        if op == "creditBalanceRefund":
+            totals = rules.ledger(after, self.env["gl"])[0]
+            step["observed"] = {"credit": str(after.overpaid), "status": after.status,
+                                "fee_receivable": str(totals["fee_receivable"]),
+                                "fee_income": str(-totals["fee_income"])}
         same_day = self.previous and self.previous[3] == today
 
         if op == "reprocess":
@@ -163,7 +187,7 @@ class LoanUnderTest:
         if op == "creditBalanceRefund" and after.status == "Overpaid" and after.overpaid > 0:
             product = self.env["products"][self.kind]["request"]
             if product.get("accountingRule") == 3 and rules.fees_paid(before) and rules.fees_paid(after):
-                balance = rules.ledger(after, self.env["gl"])[0]["fee_receivable"]
+                balance = totals["fee_receivable"]
                 if balance:
                     raise Violation("OVERPAID-FEE-RECEIVABLE", f"overpaid {after.overpaid}, fee receivable {balance}")
 
