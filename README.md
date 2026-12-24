@@ -47,6 +47,7 @@ for a control), so an example whose steps were refused cannot pass by accident.
 ```sh
 python -m ahs search --generator v2 --seed 100 --length 14 --count 20 --seconds 600
 python -m ahs search --generator legacy --seed 100 --length 14 --count 20
+python -m ahs search --focus fee-refund --seed 80001 --count 20 --seconds 300
 python -m ahs investigate findings-100.json --index 0 --limit 0
 python -m ahs investigate findings-100.json --index 0 --limit 8
 python -m tests.coverage_probe
@@ -57,6 +58,14 @@ Search defaults to `v2`. Specify `legacy` to regenerate earlier seeds. Direct Py
 The live loan determines which steps apply. The time and optional seed count limits are checked
 between histories. Search saves attempted steps through the first failure, including recorded
 skips, refusals and accepted operations. It leaves existing files intact.
+
+Use `--focus fee-refund` when you want more attempts at refunds involving fees. It scans
+up to 100,000 plans from the starting seed. It selects histories with a fee, a later repayment,
+and a subsequent credit refund where planned repayments by then exceed the initial 600 disbursed.
+The sequence may include other operations. The filter leaves generated steps unchanged.
+`--count` limits attempts sent to the server. The time limit also covers scanning.
+This is a targeted sample. Skipped or refused steps may prevent a refund. Compare the
+accepted partial and full counts in the output to see what actually ran.
 
 V2 uses a separate seeded random stream for fees and refund choices. Fee amounts range from
 0.01 to 20.00 and due dates use offsets of 0, 9, 18, 27, 36 or 45 days. Different offsets can

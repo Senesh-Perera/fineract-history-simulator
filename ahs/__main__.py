@@ -21,6 +21,7 @@ import time
 from . import environment, examples, history, investigation, refunds
 from .client import Fineract
 from .environment import KINDS
+from .model import money
 
 
 def connect(args):
@@ -29,16 +30,35 @@ def connect(args):
     return fineract, environment.load_or_create(fineract, cache)
 
 
+def record_attempts(tried, steps):
+    for step in steps:
+        result = {True: "done", False: "refused", None: "skipped"}.get(step.get("result"))
+        tried[(step["op"], result)] += 1
+        if step["op"] == "creditBalanceRefund" and result == "done":
+            partial = money(step["refund_amount"]) < money(step["credit_before"])
+            tried[("creditBalanceRefund", "partial" if partial else "full")] += 1
+
+
 def search(args):
+    if args.focus and args.length < 3:
+        sys.exit("Fee refund searches need at least three planned steps")
     fineract, env = connect(args)
     findings = []
     tried = collections.Counter()
     errors = []
     out = new_findings_file(args.seed)
     started, seed, histories, errors_in_a_row = time.time(), args.seed, 0, 0
-    while time.time() - started < args.seconds and (args.count is None or seed - args.seed < args.count):
+    attempted = scanned = 0
+    while time.time() - started < args.seconds and (args.count is None or attempted < args.count):
+        if args.focus and scanned >= 100000:
+            break
         kind = KINDS[seed % len(KINDS)]
         steps = history.generate(seed, args.length, args.generator)
+        scanned += 1
+        if args.focus and not history.plans_fee_refund(steps):
+            seed += 1
+            continue
+        attempted += 1
         try:
             failure, stop = history.play(fineract, env, kind, steps, args.include_known)
         except Exception as error:  # setup refused, network down, ...: not a finding, but keep going
@@ -51,8 +71,7 @@ def search(args):
             seed += 1
             continue
         errors_in_a_row = 0
-        for s in steps[:stop + 1]:
-            tried[(s["op"], {True: "done", False: "refused", None: "skipped"}.get(s.get("result")))] += 1
+        record_attempts(tried, steps[:stop + 1])
         if failure:
             findings.append({"kind": kind, "rule": failure.rule, "op": steps[stop]["op"], "seed": seed,
                              "generator": args.generator, "steps": steps[:stop + 1],
@@ -63,9 +82,14 @@ def search(args):
         histories += 1
     elapsed = max(time.time() - started, 1)
     print(f"generator={args.generator}")
+    if args.focus:
+        print(f"focus={args.focus} scanned={scanned} attempted={attempted}")
     print(f"{histories} histories, {fineract.calls} API calls, {elapsed:.0f}s = {histories * 3600 / elapsed:.0f} histories/hour")
-    print("operations (done/refused):", " ".join(
-        f"{op}:{tried[(op, 'done')]}/{tried[(op, 'refused')]}" for op in sorted({o for o, _ in tried})))
+    print("operations (done/refused/skipped):", " ".join(
+        f"{op}:{tried[(op, 'done')]}/{tried[(op, 'refused')]}/{tried[(op, 'skipped')]}"
+        for op in sorted({o for o, _ in tried})))
+    print(f"accepted credit refunds: {tried['creditBalanceRefund', 'partial']} partial, "
+          f"{tried['creditBalanceRefund', 'full']} full")
     for (kind, rule, op, fields), hits in sorted(alike(findings).items(), key=lambda x: -len(x[1])):
         print(f"FAIL {kind} {rule} at {op} x{len(hits)} first seed {hits[0]['seed']}: {hits[0]['failure'][:300]}")
     if errors:
@@ -216,6 +240,7 @@ def build_parser():
     p.add_argument("--include-known", action="store_true", help="do not steer around known failures")
     p.add_argument("--count", type=int, help="maximum seeds to attempt")
     p.add_argument("--generator", choices=("legacy", "v2"), default="v2")
+    p.add_argument("--focus", choices=("fee-refund",), help="sample plans likely to refund a credit after paying fees")
     p.set_defaults(run=search)
     p = sub.add_parser("shrink", parents=[after_command], help="shrink the failures in a findings file")
     p.add_argument("findings")

@@ -3,7 +3,7 @@ import datetime
 import random
 
 from .loan import OPERATIONS, START, LoanUnderTest
-from .model import Violation
+from .model import Violation, money
 
 AMOUNTS = [50, 100, 100.37, 155, 250, 400, 700]
 
@@ -29,6 +29,21 @@ def generate(seed, length=14, version="legacy"):
                 step["refund_mode"] = amounts.choice(("cent", "half", "less_cent", "full"))
         steps.append(step)
     return steps
+
+
+def plans_fee_refund(steps):
+    """Cheap heuristic for the 600 initial disbursement. Only live replay proves eligibility."""
+    paid = 0
+    fee_seen = repayment_after_fee = False
+    for step in steps:
+        if step["op"] == "fee":
+            fee_seen = True
+        elif step["op"] == "repay":
+            paid += money(step["amount"])
+            repayment_after_fee = fee_seen
+        elif step["op"] == "creditBalanceRefund" and repayment_after_fee and paid > 600:
+            return True
+    return False
 
 
 def play(fineract, env, kind, steps, include_known=False, verify=None):
