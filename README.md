@@ -89,11 +89,33 @@ Shrinking rechecks the signature on the final replay. Older files without a trig
 use the first replay to establish it. Concrete refund amounts stay fixed when earlier steps are
 removed. The operation and field checks may prevent further reduction.
 
+### Replaying a reduced finding across builds
+
+Use an isolated test tenant on each build, with the same product settings. Replace the
+filenames and ports below with your own. The input file must contain a finding.
+
+```sh
+python -m ahs shrink findings-1448.json --output reduced.json --url https://127.0.0.1:19751
+python -m ahs investigate reduced.json --limit 0 --url https://127.0.0.1:19751
+python -m ahs investigate reduced.json --limit 0 --url https://127.0.0.1:19752
+```
+
+`--output` writes confirmed replays only and refuses to overwrite an existing file.
+Use `--all` to try every finding. The seed identifies the original plan. Replay the
+saved steps to reproduce the reduced case. Check the printed outcome, since an
+investigation can complete normally even when the financial discrepancy persists.
+
 The `directions` map records the sign of each supported difference. Examples include
 schedule minus summary, ledger minus loan, and the residual balance on each receivable.
 For older JSON the simulator uses a recorded fee balance when available, otherwise
 it establishes the direction during the first replay. A sign match does not guarantee
 the same root cause. Server errors have no financial direction.
+
+For `JE-BALANCED`, the operation in the report is where the mismatch first appeared.
+The journal detail identifies the transaction carrying it. These can differ when a backdated
+payment causes Fineract to reprocess an earlier transaction. Matching ignores database IDs
+and compares the number and signs of unbalanced transactions. Inspect the printed amounts
+and dates before treating two results as the same accounting problem.
 
 ## Rules
 

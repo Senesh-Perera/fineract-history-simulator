@@ -135,8 +135,9 @@ class LoanUnderTest:
             if not payments:
                 return None
             payment = payments[step["pick"] % len(payments)]
+            step["chargeback_amount"] = min(step["amount"], payment["amount"])
             status, body = f.request("POST", f"{tx}/{payment['id']}?command=chargeback",
-                                     {"locale": "en", "transactionAmount": min(step["amount"], payment["amount"])})
+                                     {"locale": "en", "transactionAmount": step["chargeback_amount"]})
         else:  # undo, undo_previous, adjust
             if op == "adjust":
                 candidates = [t for t in active if is_type(t, "repayment")]

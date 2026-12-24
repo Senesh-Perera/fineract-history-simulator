@@ -3,7 +3,7 @@ needs to know the right amount. Rules about what a single step may change are in
 import collections
 from decimal import Decimal
 
-from .model import CREDITS, Violation, is_type, money
+from .model import CREDITS, Violation, is_type, money, to_date
 
 
 def ledger(snapshot, gl):
@@ -31,7 +31,21 @@ def check(snapshot, gl, kind):
         # Transaction IDs change on every replay. Match the number and signs of
         # the differences independently of those IDs.
         residuals = sorted(v for v in by_transaction.values() if v)
-        raise Violation("JE-BALANCED", str(unbalanced),
+        # A backdated payment can change an older transaction's entries.
+        # Report the affected transaction separately from the triggering step.
+        transactions = {f"L{t['id']}": t for t in snapshot.transactions if "id" in t}
+        details = []
+        for tx, delta in unbalanced.items():
+            related = transactions.get(tx, {})
+            code = related.get("type", {}).get("code", "unknown").split(".")[-1]
+            date = to_date(related["date"]).isoformat() if related.get("date") else "unknown"
+            amounts = collections.Counter()
+            for entry in snapshot.journal:
+                if entry["transactionId"] == tx:
+                    amounts[entry["entryType"]["value"]] += money(entry["amount"])
+            details.append(f"{tx} {code} dated {date}, debits {amounts['DEBIT']}, "
+                           f"credits {amounts['CREDIT']}, difference {delta}")
+        raise Violation("JE-BALANCED", " | ".join(details),
                         deltas={f"debit_minus_credit_{i}": v for i, v in enumerate(residuals)})
 
     # A reversed transaction's journal entries net to zero on each account.

@@ -3,7 +3,7 @@ import datetime
 import random
 
 from .loan import OPERATIONS, START, LoanUnderTest
-from .model import Violation, money
+from .model import CREDITS, Violation, money
 
 AMOUNTS = [50, 100, 100.37, 155, 250, 400, 700]
 
@@ -103,7 +103,7 @@ def matches_saved(actual, expected):
     return actual[:3] == expected[:3] and (not expected[3] or actual[3] == expected[3])
 
 
-def shrink(fineract, env, kind, steps, rule, include_known=False, budget=70, expected=None):
+def shrink(fineract, env, kind, steps, rule, include_known=False, budget=70, expected=None, confirmed=None):
     """Remove steps and simplify values while the same rule still fails at the same kind of step.
     Returns (shorter steps, number of replays, final failure text)."""
     steps = [dict(s) for s in steps]
@@ -156,6 +156,8 @@ def shrink(fineract, env, kind, steps, rule, include_known=False, budget=70, exp
     if not v or j != len(steps) - 1 or signature(v, steps[j]["op"]) != target or any(s.get("result") is not True for s in steps[:j]):
         return steps, replays, "NOT REPRODUCED"
     steps = steps[:j + 1]
+    if confirmed is not None:
+        confirmed.update(directions=v.directions, fields=list(fields(v)), op=steps[j]["op"])
     return steps, replays, str(v)
 
 
@@ -164,10 +166,26 @@ def describe(kind, steps):
     lines = [f"Given a {kind.replace('_', ' ')} loan of 1000 approved and 600 disbursed on {START.isoformat()}"]
     for s in steps:
         when = (START + datetime.timedelta(s["day"])).isoformat()
-        back = f", back-dated {s['back']} days" if s["back"] else ""
-        if s["op"] in ("fee", "penalty", "creditBalanceRefund"):
-            back = ""
-        amount = s.get("fee_amount", 10) if s["op"] == "fee" else s["amount"]
-        amount = s.get("refund_amount", amount)
-        lines.append(f"When on {when}: {s['op']} amount {amount}{back} (pick {s['pick']})")
+        op = s["op"]
+        detail = ""
+        if op == "repay" or op in CREDITS[1:]:
+            detail = f" amount {s['amount']}"
+            if s["back"]:
+                booked = START + datetime.timedelta(max(0, s["day"] - s["back"]))
+                detail += f" dated {booked.isoformat()}"
+        elif op in ("fee", "penalty"):
+            amount = s.get("fee_amount", 10) if op == "fee" else 7
+            due = START + datetime.timedelta(s["day"] + s["pick"] * 9)
+            detail = f" amount {amount} due {due.isoformat()}"
+        elif op == "waive_interest":
+            detail = f" amount {round(s['amount'] / 50, 2)}"
+        elif op == "creditBalanceRefund":
+            detail = f" amount {s['refund_amount']}" if "refund_amount" in s else " (unresolved amount)"
+        elif op in ("adjust", "disburse"):
+            detail = f" amount {s['amount']}"
+        elif op == "chargeback":
+            detail = f" amount {s['chargeback_amount']}" if "chargeback_amount" in s else f" up to {s['amount']}"
+        if op in ("waive_charge", "undo", "undo_previous", "adjust", "chargeback", "reAge"):
+            detail += f" (pick {s['pick']})"
+        lines.append(f"When on {when}: {op}{detail}")
     return "\n".join(lines)

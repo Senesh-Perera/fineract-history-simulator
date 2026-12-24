@@ -1,9 +1,12 @@
+import json
 from collections import Counter
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
 from ahs import history, investigation, rules
-from ahs.__main__ import alike, record_attempts
+from ahs.__main__ import alike, build_parser, record_attempts, shrink
 from ahs.examples import step
 from ahs.model import Snapshot, Violation
 
@@ -68,6 +71,42 @@ class ReproductionTests(TestCase):
             result = history.shrink(None, None, "progressive", self.item["steps"], self.item["rule"])
         self.assertEqual(len(result[0]), 2)
         self.assertIn("-7", result[2])
+
+    def test_shrunk_output_is_replayable_and_does_not_clobber_input(self):
+        with TemporaryDirectory() as folder:
+            src, dst = Path(folder)/"findings.json", Path(folder)/"short.json"
+            raw = json.dumps([self.item])
+            src.write_text(raw)
+            args = build_parser().parse_args(["shrink", str(src), "--output", str(dst)])
+            with patch("ahs.__main__.connect", return_value=(None, None)), patch.object(history, "play", self.play):
+                with patch("builtins.print"):
+                    shrink(args)
+                saved, = json.loads(dst.read_text())
+                self.assertEqual(saved["directions"], {"fee_receivable": -1})
+                self.assertEqual(next(investigation.run(None, None, saved, 0))[1], "SAME")
+                for path in (src, dst):
+                    args.output = str(path)
+                    with self.assertRaisesRegex(SystemExit, "already exists"):
+                        shrink(args)
+                self.assertEqual(src.read_text(), raw)
+
+    def test_report_distinguishes_operation_day_and_payment_date(self):
+        text = history.describe("progressive_recalc", [
+            step("charge-off", 23, 100), step("repay", 30, 700),
+            dict(step("chargeback", 53, 400), chargeback_amount=100), step("repay", 56, 100, back=12)])
+        self.assertIn("2026-03-24: charge-off\n", text)
+        self.assertIn("chargeback amount 100", text)
+        self.assertIn("2026-04-26: repay amount 100 dated 2026-04-14", text)
+
+    def test_journal_names_affected_transaction_and_sums_entries(self):
+        entries = [{"glAccountId": 1, "amount": amount, "transactionId": "L9", "entryType": {"value": kind}}
+                   for amount, kind in ((100, "DEBIT"), (100, "CREDIT"), (0.01, "CREDIT"), (0.54, "CREDIT"))]
+        tx = {"id": 9, "type": {"code": "loanTransactionType.chargeback"}, "date": [2026, 4, 23]}
+        snapshot = Snapshot({"status": {"value": "Active"}, "transactions": [tx]}, entries)
+        with self.assertRaises(Violation) as caught:
+            rules.check(snapshot, {}, "progressive_recalc")
+        self.assertIn("L9 chargeback dated 2026-04-23", caught.exception.detail)
+        self.assertIn("debits 100.000000, credits 100.550000, difference -0.550000", caught.exception.detail)
 
     def test_journal_matching_ignores_ids_but_preserves_signs(self):
         def signature(tx, amounts):

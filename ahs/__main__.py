@@ -1,7 +1,7 @@
 """Command line:
 
   python -m ahs search  [--seconds 600] [--seed 1] [--length 14] [--include-known]
-  python -m ahs shrink  FINDINGS.json [--all]
+  python -m ahs shrink  FINDINGS.json [--all] [--output SHORT.json]
   python -m ahs replay  [EXAMPLE ...]
   python -m ahs investigate FINDINGS.json [--index 0] [--limit 8]
   python -m ahs investigate-3006
@@ -126,20 +126,29 @@ def alike(findings):
 
 
 def shrink(args):
+    if args.output and os.path.exists(args.output):
+        sys.exit(f"Output already exists: {args.output}")
     fineract, env = connect(args)
     with open(args.findings) as f:
         findings = json.load(f)
     chosen = findings if args.all else [hits[0] for hits in alike(findings).values()]
     failed = 0
+    reduced = []
     for item in chosen:
         started = time.time()
         steps = [{k: v for k, v in s.items() if k not in ("result", "refusal")} for s in item["steps"]]
         try:
             expected = history.saved_signature(item) if item.get("op") else None
+            confirmed = {}
+            extra = {"confirmed": confirmed} if args.output else {}
             short, replays, failure = history.shrink(fineract, env, item["kind"], steps, item["rule"],
-                                                     item.get("include_known", False), expected=expected)
+                                                     item.get("include_known", False), expected=expected, **extra)
             if failure == "NOT REPRODUCED":
                 failed += 1
+            elif args.output:
+                # Use the final replayed steps, including resolved refunds and updated observations.
+                reduced.append(dict(item, **confirmed, steps=short, failure=failure,
+                                    reduced_from=len(item["steps"])))
         except Exception as error:  # network down, server restarting, ...: still try the other findings
             failed += 1
             print(f"\n[{item['kind']} {item['rule']}] seed {item['seed']}: NOT SHRUNK, {type(error).__name__}: {str(error)[:200]}")
@@ -148,6 +157,10 @@ def shrink(args):
               f"{replays} replays, {time.time() - started:.0f}s")
         print("  " + failure[:400])
         print("  " + history.describe(item["kind"], short).replace("\n", "\n  "))
+    if args.output and reduced:
+        with open(args.output, "x", encoding="utf8") as out:
+            json.dump(reduced, out, indent=2)
+        print(f"Saved {len(reduced)} reproduced histories in {args.output}")
     if len(chosen) < len(findings):
         print(f"\nnot shrunk: {len(findings) - len(chosen)} more of the same kinds, use --all to shrink them too")
     if failed:
@@ -246,6 +259,7 @@ def build_parser():
     p = sub.add_parser("shrink", parents=[after_command], help="shrink the failures in a findings file")
     p.add_argument("findings")
     p.add_argument("--all", action="store_true", help="shrink every failure, not only the first of each kind")
+    p.add_argument("--output", help="save confirmed shorter histories to a new JSON file")
     p.set_defaults(run=shrink)
     p = sub.add_parser("replay", parents=[after_command], help="replay the fixed examples and compare with the expected result")
     p.add_argument("examples", nargs="*", help="example names (default: all)")
