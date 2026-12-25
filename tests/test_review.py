@@ -62,6 +62,17 @@ class Matching(TestCase):
         self.assertFalse(history.matches_saved(actual, history.saved_signature(old)))
 
 
+class OldFindings(TestCase):
+    def test_types_are_read_from_the_saved_failure_text(self):
+        old = {"rule": "JE-BALANCED", "op": "repay", "directions": {"debit_minus_credit_0": -1},
+               "failure": "JE-BALANCED: L10 chargeback dated 2026-04-23, debits 400.000000, "
+                          "credits 402.210000, difference -2.210000"}
+        expected = history.saved_signature(old)
+        for code, same in (("chargeback", True), ("repayment", False)):
+            failure = model.Violation("JE-BALANCED", "x", deltas={f"debit_minus_credit_0:{code}": -1})
+            self.assertEqual(history.matches_saved(history.signature(failure, "repay"), expected), same)
+
+
 class Shrinking(TestCase):
     def test_changed_setup_is_rejected_by_both_commands(self):
         steps = [dict(step("fee"), result=True), step("repay")]
@@ -131,6 +142,10 @@ class Refused(TestCase):
 
     def test_unchanged_journal_in_another_order_is_an_ordinary_refusal(self):
         self.assertFalse(self.play(lambda journal: journal[::-1]))
+
+    def test_a_changed_entry_date_is_reported(self):
+        with self.assertRaisesRegex(model.Violation, "journal changed"):
+            self.play(lambda journal: [dict(journal[0], transactionDate=[2026, 4, 2])] + journal[1:])
 
     def test_changed_journal_is_reported(self):
         with self.assertRaises(model.Violation) as caught:

@@ -151,7 +151,8 @@ the same root cause. Server errors have no financial direction.
 For `JE-BALANCED`, the operation in the report is where the mismatch first appeared.
 The journal detail identifies the transaction carrying it. These can differ when a backdated
 payment causes Fineract to reprocess an earlier transaction. Matching ignores database IDs
-and compares the types of the unbalanced transactions and the signs of their differences. Inspect the printed amounts
+and compares the types of the unbalanced transactions and the signs of their differences. Some older findings
+name no transaction type anywhere. Those match on the signs alone, so compare the printed transactions yourself. Inspect the printed amounts
 and dates before treating two results as the same accounting problem.
 
 ## Rules

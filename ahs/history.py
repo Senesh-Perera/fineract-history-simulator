@@ -1,6 +1,7 @@
 """Random histories from a seed, playing them, and shrinking a failing one."""
 import datetime
 import random
+import re
 
 from .loan import OPERATIONS, START, LoanUnderTest
 from .model import CREDITS, Violation, money, to_date
@@ -114,10 +115,22 @@ def recorded_steps(item):
     return steps
 
 
+def journal_directions(item):
+    """Findings saved before types were part of the directions may still name them in the failure text."""
+    directions = item.get("directions", {})
+    if item["rule"] != "JE-BALANCED" or not directions or any(":" in k for k in directions):
+        return directions
+    named = re.findall(r"L\d+ (\S+) dated [^|]*?difference (-?[\d.]+)", item.get("failure", ""))
+    if len(named) != len(directions):
+        return directions
+    ordered = sorted((code, money(delta)) for code, delta in named)
+    return {f"debit_minus_credit_{i}:{code}": 1 if delta > 0 else -1 for i, (code, delta) in enumerate(ordered)}
+
+
 def saved_signature(item):
     error = Violation(item["rule"], item.get("failure", ""), item.get("fields", ()),
                       diagnostic=item.get("diagnostic"))
-    error.directions = item.get("directions", {})
+    error.directions = journal_directions(item)
     if "directions" not in item and item.get("steps") and fields(error) == ("fee_receivable",):
         # Earlier v2 refund findings already stored the actual balance.
         balance = recorded_steps(item)[-1].get("observed", {}).get("fee_receivable")
@@ -132,7 +145,7 @@ def matches_saved(actual, expected):
     if actual[4] != expected[4]:
         return False
     if any(k.startswith("debit_minus_credit_") and ":" not in k for k, _ in expected[3]):
-        # Saved before transaction types were recorded: compare the signs alone.
+        # Saved without transaction types anywhere: only the signs can be compared.
         return actual[:3] == expected[:3] and sorted(v for _, v in directions) == sorted(v for _, v in expected[3])
     return actual[:3] == expected[:3] and (not expected[3] or directions == expected[3])
 

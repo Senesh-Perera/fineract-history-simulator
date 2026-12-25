@@ -119,7 +119,7 @@ class Snapshot:
         """The loan's journal entries as comparable values."""
         return collections.Counter(
             (e.get("id"), e.get("transactionId"), e.get("glAccountId"), e["entryType"]["value"], str(money(e["amount"])),
-             bool(e.get("reversed")))
+             str(e.get("transactionDate")), bool(e.get("reversed")))
             for e in self.journal)
 
     def marker(self):
