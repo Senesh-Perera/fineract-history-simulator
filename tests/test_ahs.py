@@ -295,7 +295,7 @@ class Replay(unittest.TestCase):
         self.assertIn("step 1 (repay) did not apply", output)
 
     def test_expected_failure_needs_the_steps_before_it(self):
-        failure = Violation("GL-PRINCIPAL", "-143.00 vs 0.00")
+        failure = Violation("GL-PRINCIPAL", "-143.00 vs 0.00", deltas={"loan_portfolio": -143})
         self.assertEqual(0, self.replay("3595-writeoff-after-payment", self.play([True], failure))[0])
         self.assertEqual(1, self.replay("3595-writeoff-after-payment", self.play([False], failure))[0])
 

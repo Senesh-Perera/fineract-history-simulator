@@ -92,7 +92,8 @@ Compare the two generators with the same starting seed, count, length and loan s
 The final due date metric counts histories with at least one accepted operation on a
 business date at or beyond the last due date in the preceding snapshot. A transaction
 may be backdated. Reaching that date does not imply a paid-off loan. A second counter
-tracks histories with an accepted re-age or re-amortization. Neither counts refusals or skips.
+tracks histories with an accepted re-age or re-amortization. Neither counts refusals or skips. The same line also
+shows the final due date count without close of business, and how many histories have a repayment dated there.
 
 Use `--focus fee-refund` when you want more attempts at refunds involving fees. It scans
 up to 100,000 plans from the starting seed. It selects histories with a fee, a later repayment,
@@ -150,7 +151,7 @@ the same root cause. Server errors have no financial direction.
 For `JE-BALANCED`, the operation in the report is where the mismatch first appeared.
 The journal detail identifies the transaction carrying it. These can differ when a backdated
 payment causes Fineract to reprocess an earlier transaction. Matching ignores database IDs
-and compares the number and signs of unbalanced transactions. Inspect the printed amounts
+and compares the types of the unbalanced transactions and the signs of their differences. Inspect the printed amounts
 and dates before treating two results as the same accounting problem.
 
 ## Rules

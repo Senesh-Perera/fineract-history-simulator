@@ -42,9 +42,13 @@ def record_attempts(tried, steps):
 
 
 def lifecycle_counts(steps):
-    """Count histories with at least one accepted operation in each category."""
+    """Count histories with at least one accepted operation in each category: any operation at the final due date,
+    one other than close of business, a repayment dated there, and a re-age or re-amortization."""
     accepted = [s for s in steps if s.get("result") is True]
-    return (any("last_due_day" in s and s["day"] >= s["last_due_day"] for s in accepted),
+    late = [s for s in accepted if "last_due_day" in s and s["day"] >= s["last_due_day"]]
+    return (bool(late),
+            any(s["op"] != "cob" for s in late),
+            any(s["op"] == "repay" and s["day"] - s["back"] >= s["last_due_day"] for s in late),
             any(s["op"] in ("reAge", "reAmortize") for s in accepted))
 
 
@@ -54,7 +58,7 @@ def search(args):
     fineract, env = connect(args)
     findings = []
     inconclusive = []
-    reached = restructured = 0
+    lifecycle = [0, 0, 0, 0]
     tried = collections.Counter()
     errors = []
     out = new_findings_file(args.seed)
@@ -84,9 +88,7 @@ def search(args):
         errors_in_a_row = 0
         played = steps[:stop + 1]
         record_attempts(tried, played)
-        at_maturity, changed_terms = lifecycle_counts(played)
-        reached += at_maturity
-        restructured += changed_terms
+        lifecycle = [total + hit for total, hit in zip(lifecycle, lifecycle_counts(played))]
         if failure:
             item = {"kind": kind, "rule": failure.rule, "op": steps[stop]["op"], "seed": seed,
                     "generator": args.generator, "steps": played, "fields": list(history.fields(failure)),
@@ -111,7 +113,9 @@ def search(args):
         for op in sorted({o for o, _ in tried})))
     print(f"accepted credit refunds: {tried['creditBalanceRefund', 'partial']} partial, "
           f"{tried['creditBalanceRefund', 'full']} full")
-    print(f"histories with accepted steps on/after last due date: {reached}/{histories}, "
+    reached, beyond_cob, repaid, restructured = lifecycle
+    print(f"histories with accepted steps on/after last due date: {reached}/{histories} "
+          f"(not counting COB: {beyond_cob}/{histories}, repayment dated there: {repaid}/{histories}), "
           f"accepted re-age or re-amortization: {restructured}/{histories}")
     for (kind, rule, op, *_), hits in sorted(alike(findings).items(), key=lambda x: -len(x[1])):
         print(f"FAIL {kind} {rule} at {op} x{len(hits)} first seed {hits[0]['seed']}: {hits[0]['failure'][:300]}")
@@ -163,7 +167,7 @@ def shrink(args):
     reduced = []
     for item in chosen:
         started = time.time()
-        steps = [{k: v for k, v in s.items() if k not in ("result", "refusal")} for s in history.recorded_steps(item)]
+        steps = history.recorded_steps(item)   # with their saved results, which shrinking checks first
         try:
             expected = history.saved_signature(item) if item.get("op") else None
             confirmed = {}
@@ -235,9 +239,12 @@ def replay(args):
         elif not problem and rule == expected and stop == required_step:
             if failure and failure.inconclusive:
                 outcome = failure.inconclusive
-            elif not failure or failure.diagnostic == ex.get("diagnostic"):
+            elif not failure or (failure.diagnostic == ex.get("diagnostic")
+                                 and failure.directions == ex.get("directions", failure.directions)):
                 outcome = "OK"
         failures += outcome != "OK"
+        if outcome == "DIFF" and failure and "directions" in ex and rule == expected:
+            problem = problem or f"expected directions {ex['directions']}, got {failure.directions}"
         where = f" at step {stop+1}" if failure and stop < len(steps) else ""
         print(f"{outcome:<4} {name} ({ex['ticket']}): expected {expected or 'no failure'}, got {failure or 'no failure'}{where}"
               + (f", but {problem}" if problem else ""))

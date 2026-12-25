@@ -28,13 +28,12 @@ def check(snapshot, gl, kind):
     # Debits equal credits for every transaction.
     unbalanced = {t: str(v) for t, v in by_transaction.items() if v}
     if unbalanced:
-        # Transaction IDs change on every replay. Match the number and signs of
-        # the differences independently of those IDs.
-        residuals = sorted(v for v in by_transaction.values() if v)
+        # Transaction IDs change on every replay. Match the type of each affected
+        # transaction and the sign of its difference, independently of those IDs.
         # A backdated payment can change an older transaction's entries.
         # Report the affected transaction separately from the triggering step.
         transactions = {f"L{t['id']}": t for t in snapshot.transactions if "id" in t}
-        details = []
+        details, residuals = [], []
         for tx, delta in unbalanced.items():
             related = transactions.get(tx, {})
             code = related.get("type", {}).get("code", "unknown").split(".")[-1]
@@ -43,10 +42,11 @@ def check(snapshot, gl, kind):
             for entry in snapshot.journal:
                 if entry["transactionId"] == tx:
                     amounts[entry["entryType"]["value"]] += money(entry["amount"])
+            residuals.append((code, by_transaction[tx]))
             details.append(f"{tx} {code} dated {date}, debits {amounts['DEBIT']}, "
                            f"credits {amounts['CREDIT']}, difference {delta}")
         raise Violation("JE-BALANCED", " | ".join(details),
-                        deltas={f"debit_minus_credit_{i}": v for i, v in enumerate(residuals)})
+                        deltas={f"debit_minus_credit_{i}:{code}": v for i, (code, v) in enumerate(sorted(residuals))})
 
     # A reversed transaction's journal entries net to zero on each account.
     for t in snapshot.transactions:

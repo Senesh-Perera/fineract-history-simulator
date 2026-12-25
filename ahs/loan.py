@@ -161,10 +161,12 @@ class LoanUnderTest:
             text = json.dumps(body)
             # A refused step changes nothing.
             after = self.read()
-            if after.balances() != before.balances() or len(after.transactions) != len(before.transactions):
+            journal_changed = after.journal_entries() != before.journal_entries()
+            if after.balances() != before.balances() or len(after.transactions) != len(before.transactions) or journal_changed:
                 raise Violation("REFUSED-CHANGED-" + op,
-                                f"{before.balances()} -> {after.balances()}: {text[:200]}",
-                                before.changed_fields(after))
+                                f"{before.balances()} -> {after.balances()}"
+                                f"{', journal changed' if journal_changed else ''}: {text[:200]}",
+                                before.changed_fields(after) + (["journal"] if journal_changed else []))
             step["refusal"] = f"HTTP {status} {text[:300]}"
             return False
 

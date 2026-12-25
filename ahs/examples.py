@@ -12,6 +12,7 @@ def step(op, day=0, amount=100, back=0, pick=0):
 EXAMPLES = {
     "3595-writeoff-after-payment": {
         "ticket": "FINERACT-3595", "kind": "cumulative", "expect": "GL-PRINCIPAL",
+        "directions": {"loan_portfolio": -1},
         "steps": [step("repay", 31, 155), step("writeoff", 100)],
     },
     "3595-control-progressive": {
@@ -20,6 +21,7 @@ EXAMPLES = {
     },
     "3596-waive-then-overpay": {
         "ticket": "FINERACT-3596", "kind": "progressive", "expect": "GL-OVERPAID",
+        "directions": {"overpayment": 1},
         "steps": [step("waive_interest", 40, 250), step("repay", 45, 700)],
     },
     "3596-control-cumulative": {
@@ -28,10 +30,12 @@ EXAMPLES = {
     },
     "3597-chargeback-then-disburse": {
         "ticket": "FINERACT-3597", "kind": "progressive", "expect": "SCHEDULE-principalOutstanding",
+        "directions": {"principalOutstanding": -1},
         "steps": [step("repay", 31, 155), step("chargeback", 35, 155), step("disburse", 40)],
     },
     "3597-chargeback-refund-adjust": {
         "ticket": "FINERACT-3597", "kind": "progressive", "expect": "GL-PRINCIPAL",
+        "directions": {"loan_portfolio": 1},
         "steps": [step("repay", 31, 155), step("chargeback", 35, 155), step("repay", 40, 700),
                   step("creditBalanceRefund", 41, pick=1), step("adjust", 45, 100, pick=1)],
     },

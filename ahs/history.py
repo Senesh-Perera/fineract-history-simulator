@@ -128,18 +128,39 @@ def saved_signature(item):
 
 def matches_saved(actual, expected):
     # Legacy findings may lack direction. Use this fallback only on initial replay.
-    return (actual[:3] == expected[:3] and (not expected[3] or actual[3] == expected[3])
-            and actual[4] == expected[4])
+    directions = actual[3]
+    if actual[4] != expected[4]:
+        return False
+    if any(k.startswith("debit_minus_credit_") and ":" not in k for k, _ in expected[3]):
+        # Saved before transaction types were recorded: compare the signs alone.
+        return actual[:3] == expected[:3] and sorted(v for _, v in directions) == sorted(v for _, v in expected[3])
+    return actual[:3] == expected[:3] and (not expected[3] or directions == expected[3])
+
+
+def changed_acceptance(source, played, stop, failure):
+    """The first step whose accepted, refused or skipped result differs from the saved one, or None.
+    Shrinking and investigation both start with this check."""
+    for i, step in enumerate(played[:stop + 1]):
+        # Legacy histories did not mark the triggering step as accepted.
+        if failure and i == stop and "result" not in step:
+            continue
+        expected = source[i].get("result", True)
+        if expected is not step.get("result"):
+            return i, expected
+    return None
 
 
 def shrink(fineract, env, kind, steps, rule, include_known=False, budget=70, expected=None, confirmed=None):
     """Remove steps and simplify values while the same rule still fails at the same kind of step.
     Returns (shorter steps, number of replays, final failure text)."""
+    source = steps
     steps = [dict(s) for s in steps]
     replays = 0
 
     v, i = play(fineract, env, kind, steps, include_known)
     if not v or v.inconclusive or v.rule != rule or (expected and i != len(steps) - 1):
+        return steps, replays, "NOT REPRODUCED"
+    if changed_acceptance(source, steps, i, v):
         return steps, replays, "NOT REPRODUCED"
     target = signature(v, steps[i]["op"])
     if expected and not matches_saved(target, expected):

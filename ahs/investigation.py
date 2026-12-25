@@ -55,23 +55,21 @@ def run(fineract, env, item, limit):
         played = steps[:stop+1]
         if failure and failure.inconclusive:
             return failure.inconclusive, f"step {stop+1} {failure}", []
-        for i, step in enumerate(played):
-            # Legacy histories did not mark the triggering step as accepted.
-            if failure and i == stop and "result" not in step:
-                continue
-            expected = source[i].get("result", True)
-            if expected is not step.get("result"):
-                reason = step.get("refusal", "accepted" if step.get("result") else "skipped")
-                if "refund_amount" in step:
-                    reason += f" amount={step['refund_amount']} credit={step.get('credit_before')}"
-                return "INVALID", f"step {i+1} {step['op']} {reason} (expected result {expected})", []
+        changed = history.changed_acceptance(source, played, stop, failure)
+        if changed:
+            i, expected = changed
+            step = played[i]
+            reason = step.get("refusal", "accepted" if step.get("result") else "skipped")
+            if "refund_amount" in step:
+                reason += f" amount={step['refund_amount']} credit={step.get('credit_before')}"
+            return "INVALID", f"step {i+1} {step['op']} {reason} (expected result {expected})", []
         last = played[-1]
         detail = f"step {len(played)} {last['op']} {failure or ''} {last.get('observed', '')}"
         refused = [i+1 for i, s in enumerate(played) if s.get("result") is False]
         skipped = [i+1 for i, s in enumerate(played) if "result" in s and s["result"] is None]
         if refused or skipped:
             detail += f" recorded refusals={refused} skips={skipped}"
-        if failure and failure.rule.startswith("REFUSED-"):
+        if failure and failure.rule.startswith("REFUSED-") and failure.rule != item["rule"]:
             return "INVALID", detail, []
         if not failure:
             return "PASS", detail, played

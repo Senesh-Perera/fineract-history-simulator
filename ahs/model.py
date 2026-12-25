@@ -34,6 +34,7 @@ REFUSALS = {
     (503, "chargeback"): ("error.msg.platform.service.unavailable", "error.msg.loan.chargeback.operation.not.allowed"),
     (503, "undowriteoff"): ("error.msg.platform.service.unavailable", "error.msg.loan.status.not.written.off.update.not.allowed"),
     (501, "reAmortize"): ("validation.msg.not.implemented", "not.implemented"),
+    (501, "reAge"): ("validation.msg.not.implemented", "not.implemented"),
 }
 
 
@@ -114,6 +115,13 @@ class Snapshot:
             for t in self.active()
             if "ccrual" not in t["type"]["code"] and not is_type(t, "interestRefund", "chargeoff", "reAge", "reAmortize"))
 
+    def journal_entries(self):
+        """The loan's journal entries as comparable values."""
+        return collections.Counter(
+            (e.get("id"), e.get("transactionId"), e.get("glAccountId"), e["entryType"]["value"], str(money(e["amount"])),
+             bool(e.get("reversed")))
+            for e in self.journal)
+
     def marker(self):
         """Identifies this exact list of transactions, so 'nothing happened in between' can be checked."""
         return len(self.transactions), max([t["id"] for t in self.transactions] or [0])
@@ -121,10 +129,18 @@ class Snapshot:
 
 def read(fineract, loan_id):
     loan = fineract.ok("GET", f"/loans/{loan_id}?associations=transactions,repaymentSchedule,charges")
-    journal = []
-    while True:
+    journal, total = [], None
+    while total is None or len(journal) < total:
         page = fineract.ok("GET", f"/journalentries?loanId={loan_id}&limit=100&offset={len(journal)}&orderBy=id&sortOrder=ASC")
         items = page.get("pageItems", [])
+        if total is None:
+            total = page.get("totalFilteredRecords")
+        # A partial answer would look like a money fault, so it is an error instead.
+        if total is None or page.get("totalFilteredRecords") != total or (not items and len(journal) < total):
+            raise RuntimeError(f"incomplete journal for loan {loan_id}: {len(journal)} of {total} entries")
         journal += items
-        if not items or len(journal) >= page["totalFilteredRecords"]:
-            return Snapshot(loan, journal)
+    ids = [entry.get("id") for entry in journal]
+    if len(journal) != total or None in ids or len(set(ids)) != total:
+        raise RuntimeError(f"incomplete journal for loan {loan_id}: {len(journal)} entries, "
+                           f"{len(set(ids))} different ids, expected {total}")
+    return Snapshot(loan, journal)

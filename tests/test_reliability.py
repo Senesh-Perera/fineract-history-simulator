@@ -141,7 +141,9 @@ class LifecycleTests(TestCase):
 
     def test_counts_accepted_steps_only_once_per_history(self):
         action = dict(step("reAge", day=122), last_due_day=122, result=True)
-        self.assertEqual(cli.lifecycle_counts([action, deepcopy(action)]), (True, True))
-        self.assertEqual(cli.lifecycle_counts([dict(action, result=False), dict(action, result=None)]), (False, False))
-        self.assertEqual(cli.lifecycle_counts([dict(action, day=121)]), (False, True))
-        self.assertEqual(cli.lifecycle_counts([dict(action, op="repay")]), (True, False))
+        self.assertEqual(cli.lifecycle_counts([action, deepcopy(action)]), (True, True, False, True))
+        self.assertEqual(cli.lifecycle_counts([dict(action, result=False), dict(action, result=None)]), (False, False, False, False))
+        self.assertEqual(cli.lifecycle_counts([dict(action, day=121)]), (False, False, False, True))
+        self.assertEqual(cli.lifecycle_counts([dict(action, op="repay", back=0)]), (True, True, True, False))
+        self.assertEqual(cli.lifecycle_counts([dict(action, op="repay", back=1)]), (True, True, False, False))
+        self.assertEqual(cli.lifecycle_counts([dict(action, op="cob")]), (True, False, False, False))
